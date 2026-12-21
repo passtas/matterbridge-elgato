@@ -24,6 +24,9 @@ pairing code, the plugin config and the device list.
   name again, so one that came back on a new DHCP lease is followed there.
 - A light in the `devices` list keeps its configured `name` even when mDNS finds it
   first, for example when it was off while the bridge started.
+- A light that is off when the bridge starts stays on the bridge, reported as
+  unreachable, so controllers keep it in its room. See [Lights that are off at
+  startup](#lights-that-are-off-at-startup).
 - The Matter device type comes from the shape of the light's state: a light that
   reports a color temperature becomes a ColorTemperatureLight, one that reports
   hue and saturation becomes an ExtendedColorLight. Unknown models are handled by
@@ -83,6 +86,37 @@ socket itself (`bonjour.server.mdns`, set in `dist/lib/bonjour.js` line 15):
 
 The announcement's source address (`service.referer`) is not used, because behind
 an mDNS reflector it is the reflector's.
+
+### Lights that are off at startup
+
+Matterbridge only bridges the endpoints a plugin registers while it runs. A light
+the plugin did not register at startup is missing from the aggregator, and
+Google Home and Apple Home drop a device that leaves the aggregator, along with
+its room and automations. When the light answers again it is registered again
+under the same `uniqueId`, but the controller has already forgotten it and shows
+it as a new device (#15).
+
+So the plugin remembers every light it registers, in its own storage next to the
+pinned names: last address and port, `.local` name, `accessory-info`, whether it
+is a color light, and the battery reading it was built with. Once discovery has
+settled at startup, every remembered light that nothing found is built from that
+record and registered, with `reachable` false from the start.
+
+- Its endpoint is the one controllers already know: the same name, serial and
+  product feed the same `uniqueId`, and a Key Light Mini keeps its battery
+  PowerSource, because the stored reading decides the feature set.
+- Nothing is sent to it until it has answered with its own serial: the poll loop
+  leaves it alone, and a command from a controller is logged and dropped. A stale
+  address can belong to another light by now, which must neither be switched by
+  this endpoint nor have its state land on it. Another light answering there is
+  added as itself.
+- The retry loop probes it at its last address, and at whatever its `.local` name
+  resolves to, at the usual backoff. An mDNS announcement or a `devices` retry
+  that gets its serial back counts too. Whichever comes first, its state is
+  seeded and it reports itself reachable again.
+- A light the white or black list now rejects is not brought back. To forget a
+  light for good, delete the plugin's storage directory (see [Device names and
+  identity](configuration.md#device-names-and-identity)).
 
 ## Limitations
 

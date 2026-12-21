@@ -72,6 +72,12 @@ export interface DeviceContext {
   battery?: BatteryInfo;
   /** Read `battery-info` on every Nth successful poll tick (config.ts `batteryPollEvery`). */
   batteryPollEvery?: number;
+  /**
+   * Built from what plugin storage remembers, because the light did not answer when
+   * the bridge started. The endpoint starts unreachable, and `battery` is the old
+   * reading that fixes its PowerSource features, not one to report.
+   */
+  offline?: boolean;
 }
 
 /**
@@ -125,6 +131,14 @@ export abstract class ElgatoDevice {
   #pendingPercent: number | null = null;
   #failures = 0;
   #reachable = true;
+  /** Whether a seed has pushed the light's state since the endpoint was built. */
+  #seeded = false;
+  #seeding: Promise<void> | undefined;
+  /**
+   * Restored from storage and not heard from with its own serial yet. Nothing is sent
+   * to it: its last address may be another light's lease by now (`confirmIdentity`).
+   */
+  #unconfirmed = false;
 
   constructor(context: DeviceContext) {
     this.serial = context.serial;
@@ -132,11 +146,33 @@ export abstract class ElgatoDevice {
     this.client = context.client;
     this.log = context.log;
     this.hasBattery = context.battery !== undefined;
-    this.#probedBattery = context.battery;
+    this.#probedBattery = context.offline === true ? undefined : context.battery;
     this.#batteryPollEvery = Math.max(1, Math.floor(context.batteryPollEvery ?? 1));
-    this.queue = new WriteQueue((patch) => this.client.putLights(patch));
+    this.queue = new WriteQueue((patch) => {
+      if (this.#unconfirmed) {
+        return Promise.reject(
+          new Error(`it has not answered since the bridge started, so nothing was sent`),
+        );
+      }
+      return this.client.putLights(patch);
+    });
     this.endpoint = this.createEndpoint(context);
+    if (context.offline === true) this.#startUnreachable();
     this.registerHandlers();
+  }
+
+  /**
+   * `reachable` is true in the defaults matterbridge's helper passes to
+   * `behaviors.require`, and `setAttribute` refuses an endpoint that is not registered
+   * yet. Set it in those defaults instead, the same way `withPowerSource` sets the
+   * charge state, so controllers never see a light that is off as reachable.
+   */
+  #startUnreachable(): void {
+    this.#reachable = false;
+    this.#unconfirmed = true;
+    const type = this.endpoint.behaviors.supported["bridgedDeviceBasicInformation"];
+    const options = type && this.endpoint.behaviors.optionsFor(type);
+    if (options) Object.assign(options, { reachable: false });
   }
 
   protected abstract createEndpoint(context: DeviceContext): MatterbridgeEndpoint;
@@ -144,11 +180,29 @@ export abstract class ElgatoDevice {
   /** Push one polled or echoed light object into the Matter attributes. */
   protected abstract applyState(light: LightState, options?: ApplyOptions): Promise<void>;
 
-  /** Unconditional one-shot state push, for `onConfigure` once the server node is online. */
+  /** The platform got this light's serial back from its address: talk to it again. */
+  confirmIdentity(): void {
+    this.#unconfirmed = false;
+  }
+
+  /**
+   * Unconditional one-shot state push, for `onConfigure` once the server node is online.
+   * A seed the light does not answer is made up by the first poll it does answer, and
+   * a seed asked for while one runs waits for that one rather than starting another.
+   */
   async seed(): Promise<void> {
+    if (this.#unconfirmed) return;
+    this.#seeding ??= this.#seed().finally(() => {
+      this.#seeding = undefined;
+    });
+    await this.#seeding;
+  }
+
+  async #seed(): Promise<void> {
     const light = await this.readLight();
     if (!light) return;
     await this.applyState(light, { seed: true });
+    this.#seeded = true;
     await this.#readBattery(true);
   }
 
@@ -160,6 +214,11 @@ export abstract class ElgatoDevice {
    * the firmware serves one request at a time).
    */
   async poll(): Promise<void> {
+    if (this.#unconfirmed) return;
+    if (!this.#seeded) {
+      await this.seed();
+      return;
+    }
     const light = await this.readLight();
     if (!light) return;
     await this.applyState(light);
