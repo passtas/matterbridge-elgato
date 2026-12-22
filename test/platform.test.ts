@@ -1055,14 +1055,14 @@ describe("lights found after startup", () => {
  */
 const failLocalNames = () => {
   const original = ElgatoClient.prototype.getAccessoryInfo;
-  return vi
-    .spyOn(ElgatoClient.prototype, "getAccessoryInfo")
-    .mockImplementation(function (this: ElgatoClient) {
-      if (!isMdnsName(this.host)) return original.call(this);
-      return Promise.reject(
-        new ElgatoHttpError(`GET ${this.baseUrl}/elgato/accessory-info failed: fetch failed`, 0),
-      );
-    });
+  return vi.spyOn(ElgatoClient.prototype, "getAccessoryInfo").mockImplementation(function (
+    this: ElgatoClient,
+  ) {
+    if (!isMdnsName(this.host)) return original.call(this);
+    return Promise.reject(
+      new ElgatoHttpError(`GET ${this.baseUrl}/elgato/accessory-info failed: fetch failed`, 0),
+    );
+  });
 };
 
 describe("a .local host in the manual list", () => {
@@ -1238,17 +1238,17 @@ describe("with discovery on, lights from the devices list and lights that move",
       release = resolve;
     });
     const getLights = ElgatoClient.prototype.getLights;
-    const lights = vi
-      .spyOn(ElgatoClient.prototype, "getLights")
-      .mockImplementation(async function (this: ElgatoClient) {
-        if (this.port !== mock.port || !other.devices.has(serial)) return getLights.call(this);
-        // The seed: it answers, then the light drops off the network.
-        await gate;
-        const answer = await getLights.call(this);
-        lights.mockRestore();
-        await mock.stop();
-        return answer;
-      });
+    const lights = vi.spyOn(ElgatoClient.prototype, "getLights").mockImplementation(async function (
+      this: ElgatoClient,
+    ) {
+      if (this.port !== mock.port || !other.devices.has(serial)) return getLights.call(this);
+      // The seed: it answers, then the light drops off the network.
+      await gate;
+      const answer = await getLights.call(this);
+      lights.mockRestore();
+      await mock.stop();
+      return answer;
+    });
     try {
       const adding = other.addDeviceByHost(`127.0.0.1:${mock.port}`);
       await vi.waitFor(() => {
@@ -1694,12 +1694,12 @@ describe("probes that finish late", () => {
       release = resolve;
     });
     const original = ElgatoClient.prototype.getLights;
-    const lights = vi
-      .spyOn(ElgatoClient.prototype, "getLights")
-      .mockImplementation(async function (this: ElgatoClient) {
-        if (this.port === slow.port) await gate;
-        return original.call(this);
-      });
+    const lights = vi.spyOn(ElgatoClient.prototype, "getLights").mockImplementation(async function (
+      this: ElgatoClient,
+    ) {
+      if (this.port === slow.port) await gate;
+      return original.call(this);
+    });
     const register = vi.spyOn(other, "registerDevice");
     try {
       await other.onStart("late probe");
@@ -2021,12 +2021,12 @@ describe("a light that is off when the bridge restarts (issue #15)", () => {
       release = resolve;
     });
     const getLights = ElgatoClient.prototype.getLights;
-    const held = vi
-      .spyOn(ElgatoClient.prototype, "getLights")
-      .mockImplementation(async function (this: ElgatoClient) {
-        await gate;
-        return getLights.call(this);
-      });
+    const held = vi.spyOn(ElgatoClient.prototype, "getLights").mockImplementation(async function (
+      this: ElgatoClient,
+    ) {
+      await gate;
+      return getLights.call(this);
+    });
     const register = vi.spyOn(bridge, "registerDevice");
     try {
       const probe = bridge.addDeviceByHost(`127.0.0.1:${port}`);
