@@ -198,10 +198,12 @@ export abstract class ElgatoDevice {
    */
   async poll(): Promise<void> {
     if (this.#unconfirmed) return;
-    if (!this.#seeded) {
+    if (!this.#seeded && this.#seeding === undefined) {
       await this.seed();
       return;
     }
+    // A tick must read the light itself, or a failure would go uncounted.
+    await this.#seeding;
     const light = await this.readLight();
     if (!light) return;
     await this.applyState(light);

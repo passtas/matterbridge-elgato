@@ -1221,10 +1221,52 @@ describe("with discovery on, lights from the devices list and lights that move",
     await up;
     await mock.stop();
     const device = other.devices.get(serial);
-    for (let i = 0; i < 3; i += 1) await other.pollAll();
-    expect(device?.reachable).toBe(false);
+    // Polled until it is: a timer tick still running makes pollAll skip.
+    await vi.waitFor(async () => {
+      await other.pollAll();
+      expect(device?.reachable).toBe(false);
+    });
     return { mock, name, device };
   };
+
+  it("counts every poll tick of a light whose first seed is still out", async () => {
+    const serial = "CW33J1A09019";
+    const mock = extraLight(serial, "Elgato Key Light 5E5E");
+    await mock.start();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const getLights = ElgatoClient.prototype.getLights;
+    const lights = vi
+      .spyOn(ElgatoClient.prototype, "getLights")
+      .mockImplementation(async function (this: ElgatoClient) {
+        if (this.port !== mock.port || !other.devices.has(serial)) return getLights.call(this);
+        // The seed: it answers, then the light drops off the network.
+        await gate;
+        const answer = await getLights.call(this);
+        lights.mockRestore();
+        await mock.stop();
+        return answer;
+      });
+    try {
+      const adding = other.addDeviceByHost(`127.0.0.1:${mock.port}`);
+      await vi.waitFor(() => {
+        expect(other.devices.has(serial)).toBe(true);
+      });
+      const device = other.devices.get(serial);
+      const tick = device?.poll();
+      release();
+      await tick;
+      await adding;
+      await device?.poll();
+      await device?.poll();
+      expect(device?.reachable).toBe(false);
+    } finally {
+      lights.mockRestore();
+      await mock.stop();
+    }
+  });
 
   /** A light answering on 127.0.0.2 (Linux only), standing in for a new DHCP lease. */
   const onNewLease = async (
