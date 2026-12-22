@@ -1,10 +1,4 @@
-/**
- * Every byte the CLI prints goes through here.
- *
- * `src/` bans `console` (the plugin logs through matterbridge's AnsiLogger), and
- * an injectable writer is what makes the command implementations testable
- * without capturing global stdout.
- */
+// All CLI output goes through here: `src/` bans `console`.
 
 export type Writer = {
   out: (line: string) => void;
@@ -20,7 +14,6 @@ export const processWriter: Writer = {
   },
 };
 
-/** Collects output in memory; used by the tests. */
 export function bufferWriter(): Writer & { lines: string[]; errors: string[] } {
   const lines: string[] = [];
   const errors: string[] = [];

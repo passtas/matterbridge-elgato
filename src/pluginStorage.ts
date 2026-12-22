@@ -1,9 +1,5 @@
-/**
- * Per-plugin storage: the first name seen per serial (it pins the Matter uniqueId,
- * docs/matterbridge-api-cheatsheet.md §3), the last Light Strip scene, and every
- * registered light (docs/how-it-works.md, "Lights that are off at startup").
- * Storage errors are logged at debug and ignored.
- */
+// Pinned names (docs/matterbridge-api-cheatsheet.md §3), scenes, and registered lights
+// (docs/how-it-works.md, "Lights that are off at startup").
 
 import type { AnsiLogger } from "matterbridge/logger";
 
@@ -24,11 +20,10 @@ export interface RememberedLight {
   hostname?: string;
   info: AccessoryInfo;
   capability: LightCapability;
-  /** Present iff the endpoint has the battery PowerSource; its features must not change. */
+  // Present iff the endpoint has the battery PowerSource, whose features must not change.
   battery?: BatteryInfo;
 }
 
-/** The part of matterbridge's `NodeStorage` this plugin uses. */
 export interface StorageContext {
   get<T>(key: string, defaultValue?: T): Promise<T>;
   set<T>(key: string, value: T): Promise<unknown>;
@@ -36,7 +31,7 @@ export interface StorageContext {
 
 export class PluginStorage {
   readonly #log: AnsiLogger;
-  /** Read lazily: matterbridge assigns `platform.context` after the constructor runs. */
+  // Lazy: matterbridge assigns `platform.context` after the constructor runs.
   readonly #context: () => StorageContext | undefined;
   #names = new Map<string, string>();
   #scenes = new Map<string, SceneLightState>();

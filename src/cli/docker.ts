@@ -1,11 +1,3 @@
-/**
- * Docker preflight and the compose-variant dance.
- *
- * Hosts in the wild have either the `docker compose` plugin (v2+) or the
- * standalone `docker-compose` binary, and occasionally neither. So the CLI
- * probes for all three and falls back to plain `docker run`.
- */
-
 import { spawnSync } from "node:child_process";
 
 import { SERVICE_NAME } from "./compose.ts";
@@ -22,7 +14,6 @@ export const spawnRunner: Runner = (command, args, options) => {
   const result = spawnSync(command, [...args], {
     cwd: options?.cwd,
     encoding: "utf8",
-    // Compose logs of a busy bridge can be large; 32 MB is plenty and bounded.
     maxBuffer: 32 * 1024 * 1024,
   });
   return {
@@ -33,11 +24,8 @@ export const spawnRunner: Runner = (command, args, options) => {
 };
 
 export type ComposeVariant =
-  /** `docker compose ...` */
   | { kind: "plugin"; command: "docker"; prefix: readonly string[] }
-  /** `docker-compose ...` */
   | { kind: "standalone"; command: "docker-compose"; prefix: readonly string[] }
-  /** Neither is installed; the CLI drives `docker run` directly. */
   | { kind: "none"; command: "docker"; prefix: readonly string[] };
 
 export function detectCompose(run: Runner): ComposeVariant {
@@ -83,11 +71,6 @@ export function checkDocker(run: Runner): DockerCheck {
   return { ok: true, message: `Docker ${info.stdout.trim() || "(unknown version)"}` };
 }
 
-/**
- * macOS and Windows run Docker inside a VM, so `network_mode: host` does not
- * reach the LAN and Matter commissioning cannot work. There is no workaround
- * worth shipping. The honest answer is "run this on a Linux box".
- */
 export const NON_LINUX_MESSAGE =
   "Matter and mDNS need host networking, which Docker Desktop on macOS and Windows does not provide.\n" +
   "This needs a Linux Docker host (home server, NAS, Raspberry Pi). Re-run there, or pass --yes to write the\n" +
@@ -97,7 +80,6 @@ export function isSupportedPlatform(platform: string): boolean {
   return platform === "linux";
 }
 
-/** `compose up -d`, or the equivalent `docker run` when there is no compose. */
 export function upArgs(variant: ComposeVariant): string[] {
   if (variant.kind === "none") return [];
   return [...variant.prefix, "up", "-d"];
@@ -115,10 +97,7 @@ export function logsArgs(variant: ComposeVariant, extra: readonly string[] = [])
   return [...variant.prefix, "logs", ...extra];
 }
 
-/**
- * The `docker run` that stands in for the compose file when no compose binary
- * exists. Kept equivalent to `renderCompose()` on purpose.
- */
+// Keep equivalent to `renderCompose()`.
 export function dockerRunArgs(options: {
   image: string;
   interfaceName: string;

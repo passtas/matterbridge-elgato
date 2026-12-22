@@ -1,11 +1,5 @@
-/**
- * Per-device serialized write queue with coalescing.
- *
- * The Elgato HTTP server is effectively single-threaded: five concurrent GETs to a
- * Key Light Air came back as a 40 ms ramp (docs/elgato-protocol.md §2). So there is
- * never more than one PUT in flight per device, and anything that arrives while a
- * PUT is running is merged into a single follow-up write, latest state wins.
- */
+// One PUT in flight per light, later ones merged: the firmware serves one request at a time
+// (docs/elgato-protocol.md §2).
 
 import type { LightPatch, LightsResponse } from "./elgato/types.ts";
 
@@ -15,13 +9,10 @@ const stripScene = (patch: LightPatch): void => {
   for (const key of SCENE_KEYS) delete patch[key];
 };
 
-/**
- * Merge `next` into `current` honoring the device's mode exclusivity:
- * `temperature` must never travel in the same body as `hue`/`saturation`, and a
- * color/level write destroys a running scene anyway (docs/elgato-protocol.md §8, §9).
- */
+// `temperature` never travels with `hue`/`saturation`, and a color write destroys a scene
+// (docs/elgato-protocol.md §8, §9).
 export const mergePatch = (current: LightPatch, next: LightPatch): LightPatch => {
-  // A scene write replaces the whole body. The device applies it as one unit and powers on.
+  // A scene body replaces everything; the device applies it as one unit.
   if (next.scene !== undefined) return { ...next };
 
   const merged: LightPatch = { ...current };
@@ -52,7 +43,6 @@ export class WriteQueue {
     this.#write = write;
   }
 
-  /** True when nothing is queued and nothing is in flight. */
   get idle(): boolean {
     return this.#pending === undefined && this.#running === undefined;
   }
@@ -66,7 +56,6 @@ export class WriteQueue {
     return promise;
   }
 
-  /** Resolves once the queue has emptied. Rejections are delivered to `push` callers. */
   async settled(): Promise<void> {
     await this.#running;
   }

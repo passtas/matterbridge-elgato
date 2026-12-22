@@ -1,9 +1,5 @@
-/**
- * A bonjour-service stand-in with no multicast: a browser the test makes announce,
- * and a `server.mdns` socket that answers A queries from a table. It has the shape
- * src/elgato/discovery.ts reaches for, so the A-query path runs exactly as it does
- * against bonjour-service 1.4.4.
- */
+// bonjour-service 1.4.4 without multicast: a browser the test makes announce, and a
+// `server.mdns` socket that answers A queries from a table.
 
 import { EventEmitter } from "node:events";
 
@@ -26,10 +22,8 @@ export class FakeMdns extends EventEmitter {
   readonly queries: { name: string; type: string }[] = [];
   /** Hostname (as the light spells it) to IPv4. A name missing here gets no answer. */
   readonly answers = new Map<string, string>();
-  /**
-   * Which query for a name is the first to get an answer. A real light ignores one
-   * that lands within 1 s of its own last answer (RFC 6762 §6).
-   */
+  // The first query for a name that gets an answer: a real light ignores one within
+  // 1 s of its own last answer (RFC 6762 §6).
   answerFrom = 1;
 
   query(name: string, type: string): void {
@@ -62,7 +56,6 @@ export class FakeBrowser extends EventEmitter {
   }
 }
 
-/** A bonjour `Service` as the browser emits it, with only the fields discovery reads. */
 export const announcement = (fields: {
   name: string;
   host: string;

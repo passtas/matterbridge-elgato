@@ -69,7 +69,6 @@ describe("WriteQueue", () => {
     await Promise.all([first, second, third]);
     await queue.settled();
 
-    // One write for the first patch, one for the coalesced remainder.
     expect(seen).toEqual([{ brightness: 10 }, { brightness: 30, hue: 90 }]);
     expect(queue.idle).toBe(true);
   });

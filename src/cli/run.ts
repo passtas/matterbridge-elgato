@@ -1,12 +1,3 @@
-/**
- * The `matterbridge-elgato` commands themselves.
- *
- * Everything the CLI touches from the outside world arrives as `CliDeps`: the
- * writer, the process runner, the platform string, the interface list, the
- * prompt, the clock. That way the whole flow can be exercised from tests
- * without mocking node built-ins.
- */
-
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
@@ -54,10 +45,7 @@ import {
 import { scanLogs, waitForPairing, type PairingInfo } from "./logWatch.ts";
 import { processWriter, type Writer } from "./output.ts";
 
-/**
- * Read from package.json rather than duplicated here; the path works both from
- * `src/cli/` in the repo and from `dist/cli/` in the published package.
- */
+// `../../package.json` holds from both `src/cli/` and `dist/cli/`.
 export function readVersion(): string {
   try {
     const here = dirname(fileURLToPath(import.meta.url));
@@ -72,11 +60,10 @@ export function readVersion(): string {
 export type CliDeps = {
   writer: Writer;
   run: Runner;
-  /** Runs a command with the parent's stdio, for `logs -f`. Returns the exit code. */
   runAttached: (command: string, args: readonly string[], cwd: string) => number;
   platform: string;
   networkInterfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
-  /** Resolves to the user's answer; "" means "take the default". */
+  // "" takes the default.
   prompt: (question: string) => Promise<string>;
   cwd: string;
   timezone: string;
@@ -148,8 +135,6 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   }
 }
 
-/* ------------------------------------------------------------------ setup */
-
 export type SetupSummary = {
   ok: boolean;
   command: "setup";
@@ -159,10 +144,9 @@ export type SetupSummary = {
   interface: InterfacePick;
   compose: { kind: ComposeVariant["kind"]; description: string; upCommand: string };
   started: boolean;
-  /** Why the stack was not started, or null when it was. */
   reason: string | null;
   frontendUrl: string;
-  /** null rather than undefined so the keys always exist in --json output. */
+  // null, not undefined, so the key always exists in --json output.
   qrUrl: string | null;
   manualPairingCode: string | null;
   commissioned: boolean;
@@ -187,14 +171,7 @@ async function commandSetup(options: CliOptions, deps: CliDeps): Promise<number>
   say("matterbridge-elgato setup");
   say("");
 
-  // 1. Host checks. Without Docker nothing can start, but when nothing is going
-  //    to start, the files are still worth writing so they can be copied to a
-  //    real host.
-  //
-  // On macOS and Windows the stack can be written but never usefully started:
-  // host networking inside Docker Desktop's VM cannot reach the LAN, so a
-  // container started here would never pair. --yes lets the files be written,
-  // it does not make the platform work.
+  // Docker Desktop's VM cannot reach the LAN, so off Linux --yes writes the files but never starts.
   let start = options.start;
   let reason: string | null = options.start ? null : "--no-start was given";
   if (!isSupportedPlatform(deps.platform)) {
@@ -218,11 +195,9 @@ async function commandSetup(options: CliOptions, deps: CliDeps): Promise<number>
   const upCommand = [variant.command, ...variant.prefix, "up", "-d"].join(" ");
   say(`✓ Compose: ${describeCompose(variant)}`);
 
-  // 2. The LAN interface.
   const pick = await pickInterface(options, deps, say);
   say(`✓ Network interface: ${pick.name} (${pick.address}), because ${pick.reason}`);
 
-  // 3. Files.
   const composeOptions: ComposeOptions = {
     image: options.image,
     interfaceName: pick.name,
@@ -245,7 +220,6 @@ async function commandSetup(options: CliOptions, deps: CliDeps): Promise<number>
     commissioned: false,
   };
 
-  // 4. Start, then watch the log for the pairing code.
   if (start) {
     say("");
     say(`Starting ${SERVICE_NAME} (this pulls the image on first run)…`);
@@ -306,8 +280,6 @@ async function commandSetup(options: CliOptions, deps: CliDeps): Promise<number>
   return 0;
 }
 
-/* ----------------------------------------------------------------- status */
-
 function commandStatus(options: CliOptions, deps: CliDeps): number {
   const directory = resolveDir(options.dir, deps.cwd);
   const variant = detectCompose(deps.run);
@@ -344,15 +316,11 @@ function commandStatus(options: CliOptions, deps: CliDeps): number {
   return ps.status === 0 ? 0 : 1;
 }
 
-/* ------------------------------------------------------------------- logs */
-
 function commandLogs(options: CliOptions, deps: CliDeps): number {
   const directory = resolveDir(options.dir, deps.cwd);
   const variant = detectCompose(deps.run);
   return deps.runAttached(variant.command, logsArgs(variant, options.passthrough), directory);
 }
-
-/* ----------------------------------------------------------------- shared */
 
 export function resolveDir(dir: string, cwd: string): string {
   return isAbsolute(dir) ? dir : resolve(cwd, dir);
@@ -366,8 +334,7 @@ async function pickInterface(
   const interfaces = deps.networkInterfaces();
 
   if (options.interfaceName) {
-    // Checked against every addressable interface, not just the candidates, so
-    // an explicit docker bridge is allowed but a typo is not.
+    // Any addressable interface, so an explicit docker bridge is allowed but a typo is not.
     const addressable = listAddressableInterfaces(interfaces);
     const named = addressable.find((entry) => entry.name === options.interfaceName);
     if (!named) {
@@ -380,8 +347,6 @@ async function pickInterface(
     return { name: named.name, address: named.address, reason: "you passed --interface" };
   }
 
-  // `ip route show default` is Linux-only and may be absent; treat any failure
-  // as "no default route known" rather than an error.
   const candidates = listCandidates(interfaces);
   const route = deps.run("ip", ["route", "show", "default"]);
   const defaultRoute = route.status === 0 ? parseDefaultRouteInterface(route.stdout) : undefined;

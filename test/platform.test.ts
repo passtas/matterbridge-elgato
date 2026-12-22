@@ -1,10 +1,5 @@
-/**
- * Boots the real platform against two mock devices, on a real Matter server node
- * (matterbridge's own vitest harness), with mDNS disabled and manual `devices`.
- *
- * WARNING: these tests share the Matterbridge/Matter node state and must run
- * sequentially, see docs/matterbridge-api-cheatsheet.md §5.
- */
+// These tests share one Matter server node and must run sequentially
+// (docs/matterbridge-api-cheatsheet.md §5).
 
 import type { MatterbridgeEndpoint, PlatformConfig } from "matterbridge";
 import type { AnsiLogger } from "matterbridge/logger";
@@ -86,7 +81,6 @@ const makeConfig = (overrides: Partial<PlatformConfig> = {}): PlatformConfig =>
     ...overrides,
   }) as PlatformConfig;
 
-/** An in-memory stand-in for matterbridge's per-plugin `NodeStorage`. */
 const memoryStorage = () => {
   const values = new Map<string, unknown>();
   return {
@@ -220,7 +214,6 @@ describe("startup", () => {
     expect(keyLight.getAttribute(ColorControl.id, "colorMode")).toBe(
       ColorControl.ColorMode.ColorTemperatureMireds,
     );
-    // CT-only: no hue/saturation capability advertised.
     expect(keyLight.getAttribute(ColorControl.id, "colorCapabilities")).toMatchObject({
       hueSaturation: false,
       colorTemperature: true,
@@ -240,7 +233,6 @@ describe("startup", () => {
     const probes = batteryReads(miniMock);
     expect(probes).toBe(1);
     await platform.onConfigure();
-    // The seed reuses the probe's reading rather than asking the light again.
     expect(batteryReads(miniMock)).toBe(probes);
     expect(keyLight.getAttribute(OnOff.id, "onOff")).toBe(true);
     expect(keyLight.getAttribute(LevelControl.id, "currentLevel")).toBe(105); // brightness 43
@@ -315,9 +307,8 @@ describe("command handlers drive the devices", () => {
   });
 
   it("synthesizes the strip's mandatory color temperature control into an HSV write", async () => {
-    // ExtendedColorLight must expose ColorTemperature, and Google/Apple render a
-    // warm-to-cool slider for it, but the strip has no white channel, so the mireds are
-    // converted to a point on the color wheel instead of being dropped on the floor.
+    // ExtendedColorLight must expose ColorTemperature, but the strip has no white channel,
+    // so the mireds become a point on the color wheel.
     await command(strip, "moveToHueAndSaturation", { hue: 141, saturation: 254 });
     const before = { ...stripMock.light };
 
@@ -402,7 +393,6 @@ describe("poll loop", () => {
     keyLightMock.fault = "none";
     await platform.executeIntervals(1);
     expect(keyLight.getAttribute(BridgedDeviceBasicInformation.id, "reachable")).toBe(true);
-    // The endpoint is never unregistered.
     expect(platform.getDevices()).toHaveLength(3);
   });
 });
@@ -593,7 +583,6 @@ describe("a battery probe that gets no answer", () => {
       battery: true,
       rechargeable: true,
     });
-    // Seeded on the late-registration path, after onConfigure had already run.
     expect(endpoint.getAttribute(OnOff.id, "onOff")).toBe(true);
     expect(endpoint.getAttribute(PowerSource.id, "batPercentRemaining")).toBe(157);
     expect(endpoint.getAttribute(PowerSource.id, "batChargeState")).toBe(
@@ -657,7 +646,6 @@ describe("scene preservation", () => {
     const device = platform.devices.get(STRIP_SERIAL) as LightStripDevice;
     expect(device.sceneActive).toBe(true);
     expect(device.cachedScene?.id).toBe("com.corsair.cc.scene.rainbow");
-    // Reports on + the scene master brightness, keeps the last known hue.
     expect(strip.getAttribute(OnOff.id, "onOff")).toBe(true);
     expect(strip.getAttribute(LevelControl.id, "currentLevel")).toBe(249); // brightness 98
     expect(strip.getAttribute(ColorControl.id, "currentHue")).toBe(85);
@@ -704,7 +692,6 @@ describe("device identity survives a rename", () => {
 
     keyLightMock.info.displayName = "Renamed In The Elgato App";
     try {
-      // A repeat mDNS announcement re-reads accessory-info and refreshes the label.
       await platform.addDeviceByHost(`127.0.0.1:${keyLightMock.port}`);
       expect(endpoint.getAttribute(BridgedDeviceBasicInformation.id, "nodeLabel")).toBe(
         "Renamed In The Elgato App",
@@ -919,7 +906,6 @@ describe("white and black lists", () => {
   });
 });
 
-/** A Key Light Air mock with its own synthetic serial, so it can sit next to the others. */
 const extraLight = (serial: string, displayName: string): MockElgatoDevice => {
   const mock = new MockElgatoDevice({ model: "key-light-air" });
   mock.info.serialNumber = serial;
@@ -939,11 +925,8 @@ const switchedOff = async (serial: string, displayName: string): Promise<MockElg
 const lines = (spy: { mock: { calls: unknown[][] } }): string[] =>
   spy.mock.calls.map((call) => String(call[0]));
 
-/**
- * Stands in for the `.local` name a container cannot resolve. `.invalid` fails at
- * once with the same "fetch failed" (ENOTFOUND), where a `.local` lookup on a dev box
- * with nss-mdns would sit out a 5 s timeout first.
- */
+// A `.local` name a container cannot resolve: `.invalid` fails at once with the same
+// "fetch failed", where nss-mdns on a dev box would sit out a 5 s timeout first.
 const UNRESOLVABLE = "elgato-key-light-mini-0a0b.invalid";
 
 describe("lights found after startup", () => {
@@ -993,7 +976,6 @@ describe("lights found after startup", () => {
     );
     notice.mockRestore();
 
-    // Probed at the address, never at the name.
     expect(mini.requests[0]?.headers.host).toBe(`127.0.0.1:${mini.port}`);
     expect(other.registry.get("CW33J1A09001")?.client.host).toBe("127.0.0.1");
     expect(other.pendingRetries.size).toBe(0);
@@ -1003,7 +985,6 @@ describe("lights found after startup", () => {
     const endpoint = other.devices.get("CW33J1A09001")?.endpoint as MatterbridgeEndpoint;
     expect(aggregator.parts.has(endpoint)).toBe(true);
     expect(other.getDevices()).toContain(endpoint);
-    // Seeded on registration, without waiting for a poll tick.
     expect(endpoint.getAttribute(LevelControl.id, "currentLevel")).toBe(45); // brightness 20
     expect(endpoint.getAttribute(ColorControl.id, "colorTemperatureMireds")).toBe(300);
   });
@@ -1032,7 +1013,6 @@ describe("lights found after startup", () => {
         ),
       ]);
 
-      // The light answers its A query now.
       mdns.answers.set(UNRESOLVABLE, "127.0.0.1");
       await other.retryPending({ force: true });
 
@@ -1049,10 +1029,7 @@ describe("lights found after startup", () => {
   });
 });
 
-/**
- * Make every `.local` name fail at once with "fetch failed", as it does in a container
- * with no nss-mdns, instead of sitting out this box's nss-mdns timeout.
- */
+/** `.local` names fail at once, as in a container without nss-mdns. */
 const failLocalNames = () => {
   const original = ElgatoClient.prototype.getAccessoryInfo;
   return vi.spyOn(ElgatoClient.prototype, "getAccessoryInfo").mockImplementation(function (
@@ -1199,11 +1176,7 @@ describe("with discovery on, lights from the devices list and lights that move",
     }
   });
 
-  /**
-   * Register a light of its own through an IPv4 announcement, then take it off the
-   * network until the poll loop reports it unreachable. Each test that needs a light
-   * that moved starts from here, so none depends on another.
-   */
+  /** A light of its own, registered over IPv4 and then lost, so no test depends on another. */
   const lostLight = async (serial: string, label: string) => {
     const mock = extraLight(serial, `Elgato Key Light ${label}`);
     await mock.start();
@@ -1303,7 +1276,6 @@ describe("with discovery on, lights from the devices list and lights that move",
       await other.retryPending();
       expect(mdns.queries).toHaveLength(after);
 
-      // The light comes back on its new lease and announces its A record.
       mdns.emit("response", aRecordPacket(name, "127.0.0.2"));
       await other.retryPending({ force: true });
       expect(other.registry.get(serial)?.client.host).toBe("127.0.0.2");
@@ -1335,7 +1307,6 @@ describe("with discovery on, lights from the devices list and lights that move",
       expect(stranger.requests.map((request) => request.path)).toContain("/elgato/accessory-info");
       expect(other.registry.get(serial)?.client.host).toBe("127.0.0.1");
       expect(device?.reachable).toBe(false);
-      // Nor is the stranger taken on from here.
       expect(other.devices.size).toBe(devices);
       expect(register).not.toHaveBeenCalled();
     } finally {
@@ -1362,16 +1333,13 @@ describe("a devices entry whose light is registered", () => {
       await other.onConfigure();
       expect(other.devices.get("CW33J1A09017")?.deviceName).toBe("Door Light");
 
-      // The first light leaves and a second one gets its old lease.
       await first.stop();
       second = new MockElgatoDevice({ model: "key-light-air", port: first.port });
       second.info.serialNumber = "CW33J1A09018";
       second.info.displayName = "Elgato Key Light 5D5D";
       await second.start();
-      // Node's fetch may still hold a keep-alive socket to the first light, and a
-      // probe that meets it gets "other side closed", which reads as an MK.2. Each
-      // failed fetch drops a dead socket from the shared pool, so wait until the
-      // address answers as the new light.
+      // A keep-alive socket to the first light reads as an MK.2 ("other side closed");
+      // each failed fetch drops one, so wait until the address answers as the new light.
       const url = `${second.url}/elgato/accessory-info`;
       await vi.waitFor(async () => {
         const answered = await fetch(url).then(
@@ -1448,7 +1416,6 @@ describe("retrying lights that did not answer", () => {
         `Added the Elgato device at 127.0.0.1:${flaky.port} after 2 retries`,
       );
 
-      // Later ticks and announcements find it known.
       await other.retryPending({ force: true });
       await other.addDiscoveredService(service);
       expect(register).toHaveBeenCalledTimes(1);
@@ -1548,7 +1515,6 @@ describe("retrying lights that did not answer", () => {
     );
     await addIsolated(other);
     try {
-      // Both start out queued as merely unreachable.
       mk2Mock.connections = 0;
       await mk2Mock.stop();
       await other.onStart("drop");
@@ -1833,7 +1799,6 @@ describe("a light that is off when the bridge restarts (issue #15)", () => {
       );
       notice.mockRestore();
 
-      // It comes back where it was, in a state of its own.
       await desk.start();
       desk.light = { on: 0, brightness: 60, temperature: 250 };
       await bridge.retryPending({ force: true });

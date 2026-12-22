@@ -1,17 +1,5 @@
-/**
- * Live smoke test against two real lights on the LAN. It physically switches them,
- * so it is opt-in three times over: `ELGATO_LIVE=1`, plus `ELGATO_KEY_LIGHT_HOST`
- * and `ELGATO_LIGHT_STRIP_HOST` pointing at your own devices. No address is
- * hard-coded, and with any of the three unset the whole suite is skipped.
- *
- *   ELGATO_LIVE=1 ELGATO_KEY_LIGHT_HOST=192.168.1.50 \
- *   ELGATO_LIGHT_STRIP_HOST=192.168.1.51 npm run test:live
- *
- * Both devices are captured before the run and restored byte-identically afterwards,
- * scene included. A second suite then runs the Light Strip alone with
- * `preserveSceneOnOff` on, which needs a scene to play: start one in the Elgato app
- * before the run, or that suite skips itself and says so.
- */
+// Switches two real lights and restores them after; see CLAUDE.md for the env vars.
+// The preserveSceneOnOff suite skips unless the strip is playing a scene at the start.
 
 import type { MatterbridgeEndpoint, PlatformConfig } from "matterbridge";
 import type { AnsiLogger } from "matterbridge/logger";
@@ -93,8 +81,8 @@ const readLight = async (client: ElgatoClient): Promise<LightState> => {
 };
 
 const restore = async (client: ElgatoClient, state: LightState): Promise<void> => {
-  // One body: `on: 0` sent together with a scene object is honored and keeps the
-  // scene, whereas a bare `{on: 0}` afterwards would destroy it (verified 2026-09-04).
+  // One body: `on: 0` alongside the scene keeps it, a bare off after would destroy it
+  // (docs/elgato-protocol.md, addendum).
   await client.putLights(state);
 };
 
@@ -293,7 +281,6 @@ describe.skipIf(!LIVE)("live Light Strip with preserveSceneOnOff", () => {
       return;
     }
 
-    // Play the cached scene, whatever state the strip was captured in.
     await stripClient.putLights(sceneToPatch(cached));
     await flagPlatform.pollAll();
     expect(flagDevice.sceneActive).toBe(true);

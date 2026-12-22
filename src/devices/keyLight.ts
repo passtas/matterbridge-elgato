@@ -1,11 +1,4 @@
-/**
- * The CCT models: Key Light, Key Light Air, Key Light Mini and Neo, Ring Light.
- * `GET /elgato/lights` returns `{ on, brightness, temperature }`
- * (docs/elgato-protocol.md §4a).
- *
- * Matter side: ColorTemperatureLight with a CT-only ColorControl server, and a
- * PowerSource cluster that reports the battery on a Key Light Mini.
- */
+// The CCT models: schema 4a (docs/elgato-protocol.md §4a).
 
 import {
   MatterbridgeEndpoint,
@@ -33,7 +26,6 @@ import {
   withPowerSource,
 } from "./shared.ts";
 
-/** Mid-range default; overwritten by the first seed/poll. */
 const DEFAULT_MIREDS = 200;
 
 export class KeyLightDevice extends ElgatoDevice {
@@ -57,10 +49,8 @@ export class KeyLightDevice extends ElgatoDevice {
       )
       .createDefaultOnOffClusterServer()
       .createDefaultLevelControlClusterServer()
-      // matterbridge's default physical minimum is 147 mireds, warmer than the
-      // Elgato's real 143. Pass the range explicitly or lose the coolest end.
+      // matterbridge's default minimum is 147 mireds; the Elgato goes to 143.
       .createCtColorControlClusterServer(DEFAULT_MIREDS, MIN_MIREDS, MAX_MIREDS);
-    // Wired, or Battery + Rechargeable on a Key Light Mini.
     return withPowerSource(endpoint, context.battery).addRequiredClusterServers();
   }
 
@@ -79,9 +69,7 @@ export class KeyLightDevice extends ElgatoDevice {
         await this.write({ brightness: toElgatoBrightness(request.level) }, ["level"]);
       })
       .addCommandHandler("moveToLevelWithOnOff", async ({ request }) => {
-        // matter.js crops the level to minLevel 1 and couples OnOff to false there, so
-        // level 1 or below means off, not "dim to 3 %" as the naive mapping would send.
-        // Above that, power on and set the brightness in one body.
+        // matter.js crops to minLevel 1 and couples OnOff there: level 1 is an off.
         if (request.level <= MIN_LEVEL) {
           await this.write({ on: 0 }, ["level", "onOff"]);
           return;

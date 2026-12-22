@@ -232,7 +232,6 @@ describe("battery (PowerSource)", () => {
     for (let hundredths = 0; hundredths <= 10_000; hundredths += 1) {
       const value = toMatterBatPercent(hundredths / 100);
       expect(Number.isInteger(value)).toBe(true);
-      // Within half a percent of the light's own figure.
       expect(Math.abs((value as number) / 2 - hundredths / 100)).toBeLessThanOrEqual(0.25);
     }
   });

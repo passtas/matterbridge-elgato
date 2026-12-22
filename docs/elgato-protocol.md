@@ -122,6 +122,9 @@ API at all; it wants mutual TLS on the same port, and the plugin skips it
   Content-Length: 74
   Connection: keep-alive
   ```
+- Firmware 1.0.4.206 answers **403** to any request carrying an `Origin` header,
+  Elgato's fix for CVE-2025-7202 (a browser tab on the LAN driving the lights).
+  Never send one; Node's `fetch` adds none.
 - **The server is effectively single-threaded.** Five concurrent
   `GET /elgato/lights` to the Key Light Air completed in 0.103 / 0.120 / 0.161
   / 0.193 / 0.222 s – a clean ~40 ms serialization ramp, not parallel service.

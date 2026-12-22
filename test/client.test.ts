@@ -4,7 +4,6 @@ import { MockKeyLightAirMk2 } from "../scripts/mock-elgato-mk2.ts";
 import { MockElgatoDevice, RAINBOW_SCENE } from "../scripts/mock-elgato.ts";
 import { ElgatoClient, ElgatoHttpError } from "../src/elgato/client.ts";
 
-/** Real HTTP against the mock on an ephemeral port, no fetch mocking anywhere. */
 describe("ElgatoClient", () => {
   const keyLight = new MockElgatoDevice({ model: "key-light-air" });
   const strip = new MockElgatoDevice({ model: "light-strip" });
@@ -64,7 +63,6 @@ describe("ElgatoClient", () => {
   });
 
   it("marks only an answer that says no as `refused`", async () => {
-    // An HTTP error status, or an `errors` body on 200: the device refused.
     await expect(stripClient.putLights({ hue: 400 })).rejects.toMatchObject({ refused: true });
     strip.fault = "errors200";
     try {

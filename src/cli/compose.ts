@@ -1,7 +1,4 @@
-/**
- * The Compose file the CLI writes. Rendered by hand rather than with a YAML
- * library: the shape is fixed, and the CLI takes no runtime dependencies.
- */
+// Rendered by hand: the shape is fixed, and the CLI takes no runtime dependencies.
 
 export const SERVICE_NAME = "matterbridge-elgato";
 
@@ -12,7 +9,6 @@ export type ComposeOptions = {
   timezone: string;
 };
 
-/** The three directories Matterbridge persists into, mounted from `./data`. */
 export const DATA_DIRECTORIES = [".matterbridge", "Matterbridge", ".mattercert"] as const;
 
 export function hostTimezone(): string {

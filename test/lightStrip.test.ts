@@ -1,12 +1,5 @@
-/**
- * The Light Strip's `preserveSceneOnOff` flag (GitHub issue #3), end to end: the real
- * platform on a real Matter server node, driving two mock devices, with the wire
- * traffic read back byte for byte from the mocks.
- *
- * The platform's own poll timer is cleared after `onConfigure`, and polls are driven
- * by hand with `pollAll()`, so a background tick can never land between a command
- * and the assertion that follows it.
- */
+// preserveSceneOnOff (#3) end to end. Polls are driven by hand with `pollAll()`, so no
+// background tick lands between a command and its assertion.
 
 import type { MatterbridgeEndpoint, PlatformConfig } from "matterbridge";
 import type { AnsiLogger } from "matterbridge/logger";
@@ -106,7 +99,6 @@ const command = async (
   );
 };
 
-/** Raw bodies of every PUT a mock has seen since `from`. */
 const putsSince = (mock: MockElgatoDevice, from = 0): string[] =>
   mock.requests
     .slice(from)
@@ -181,7 +173,6 @@ describe("preserveSceneOnOff unset (the default)", () => {
   });
 
   it("treats anything but `true` as off", async () => {
-    // A hand-edited config may carry a string; only the real boolean turns it on.
     const { platform, stripMock, strip } = await boot({ preserveSceneOnOff: "true" });
     stripMock.scene = { ...RAINBOW_SCENE };
     await platform.pollAll();
@@ -216,7 +207,6 @@ describe("preserveSceneOnOff on", () => {
     rig = await boot({ preserveSceneOnOff: true });
   });
 
-  /** Put the strip into a running Rainbow and let one poll see it. */
   const playRainbow = async (): Promise<void> => {
     rig.stripMock.sceneFaults = [];
     rig.stripMock.fault = "none";
@@ -514,7 +504,6 @@ describe("preserveSceneOnOff on", () => {
     await playRainbow();
     const save = vi.spyOn(PluginStorage.prototype, "rememberScene");
 
-    // Running, parked, and parked for a while: the same scene every time.
     await platform.pollAll();
     await command(strip, "off");
     await platform.pollAll();
