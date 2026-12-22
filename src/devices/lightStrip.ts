@@ -1,12 +1,4 @@
-/**
- * Color models: the Light Strip, and anything else whose `GET /elgato/lights` has no
- * `temperature`. Two schemas show up at runtime, HSV `{ on, brightness, hue,
- * saturation }` and scene `{ on, id, name, brightness, scene[] }`
- * (docs/elgato-protocol.md §4b and §4c).
- *
- * Matter side: ExtendedColorLight with the XY/HS/CT ColorControl server, per the
- * ecosystem convention (docs/matterbridge-api-cheatsheet.md §3).
- */
+// Any light without `temperature`: HSV or scene schema (docs/elgato-protocol.md §4b, §4c).
 
 import { MatterbridgeEndpoint, bridgedNode, extendedColorLight, powerSource } from "matterbridge";
 import { ColorControl, LevelControl, OnOff } from "matterbridge/matter/clusters";
@@ -41,18 +33,13 @@ import {
   withPowerSource,
 } from "./shared.ts";
 
-/**
- * The strip has no white channel, but ColorTemperature is a mandatory
- * ExtendedColorLight feature and `createDefaultColorControlClusterServer()` advertises
- * 147 to 500 mireds. Left unhandled, Google and Apple show a warm-to-cool slider that
- * does nothing, so the command is turned into an HSV write instead.
- */
+// ExtendedColorLight must have ColorTemperature and the default server advertises 147–500
+// mireds; the strip has no white channel, so a CT command becomes an HSV write.
 export const STRIP_CT_MIN_MIREDS = 147;
 export const STRIP_CT_MAX_MIREDS = 500;
 
 export interface StripContext extends DeviceContext {
   sceneStore?: SceneStore;
-  /** Switch off by parking the scene rather than destroying it. See `#switchOff`. */
   preserveSceneOnOff?: boolean;
 }
 
@@ -62,13 +49,10 @@ export class LightStripDevice extends ElgatoDevice {
   readonly #preserveSceneOnOff: boolean;
   #cachedScene: SceneLightState | undefined;
   #sceneActive = false;
-  /** Last seen in schema 4c with `on: 0`: off, but holding its scene. */
+  // Schema 4c with `on: 0`: off, but holding its scene.
   #sceneParked = false;
   #resumeScene = false;
-  /**
-   * Bumped by every command that sets the power state (on, off, level-with-on/off), so
-   * an off that is still waiting on the strip can tell a newer one has overtaken it.
-   */
+  // Bumped by every power command, so a pending off can tell it was overtaken.
   #powerGeneration = 0;
   #colorMode: ColorControl.ColorMode | undefined;
   #colorTimer: NodeJS.Timeout | undefined;
@@ -83,7 +67,6 @@ export class LightStripDevice extends ElgatoDevice {
     this.#cachedScene = context.sceneStore?.load(context.serial);
   }
 
-  /** The scene the strip was last seen playing, if any. */
   get cachedScene(): SceneLightState | undefined {
     return this.#cachedScene;
   }
@@ -131,17 +114,12 @@ export class LightStripDevice extends ElgatoDevice {
       })
       .addCommandHandler("on", async () => {
         const generation = ++this.#powerGeneration;
-        // A strip parked off inside a scene does not resume it on a bare `on: 1`, it
-        // reverts to the previous HSV state (docs/elgato-protocol.md, addendum). Only
-        // the whole scene body brings it back. Gated on the flag so that without it the
-        // wire traffic is exactly what v0.1 sent.
+        // A parked strip reverts to HSV on a bare `on: 1`; only the scene body resumes it
+        // (docs/elgato-protocol.md, Addendum).
         const parked = this.#preserveSceneOnOff && this.#sceneParked;
         if ((this.#resumeScene || parked) && this.#cachedScene) {
           this.log.info(`${this.deviceName}: putting the scene "${this.#cachedScene.name}" back`);
-          // Only forget the intent once the device has actually taken the scene back,
-          // otherwise a failed write loses it until the next scene is observed. And not
-          // if an off arrived meanwhile: it queued behind this write, will destroy the
-          // scene again, and set the intent that this line would otherwise clear.
+          // Keep the intent if the write failed, or if an off queued behind it set it again.
           const resumed = await this.write(sceneToPatch(this.#cachedScene), ["onOff"]);
           if (resumed && generation === this.#powerGeneration) this.#resumeScene = false;
           return;
@@ -156,8 +134,7 @@ export class LightStripDevice extends ElgatoDevice {
         await this.write({ brightness: toElgatoBrightness(request.level) }, ["level"]);
       })
       .addCommandHandler("moveToLevelWithOnOff", async ({ request }) => {
-        // matter.js crops to minLevel 1 and couples OnOff to false there: level 1 or
-        // below is an off, not a dim to 3 %.
+        // matter.js crops to minLevel 1 and couples OnOff there: level 1 is an off.
         const generation = ++this.#powerGeneration;
         if (request.level <= MIN_LEVEL) {
           await this.#switchOff(generation, ["level", "onOff"]);
@@ -170,7 +147,6 @@ export class LightStripDevice extends ElgatoDevice {
         ]);
       })
       .addCommandHandler("moveToHueAndSaturation", async ({ request }) => {
-        // Arrives complete, so no debounce needed.
         this.#cancelColorDebounce();
         await this.#writeColor(request.hue, request.saturation);
       })
@@ -183,7 +159,6 @@ export class LightStripDevice extends ElgatoDevice {
         this.#scheduleColorWrite();
       })
       .addCommandHandler("moveToColor", async ({ request }) => {
-        // The strip has no XY model, so convert through matterbridge's color utils.
         const rgb = xyColorToRgbColor(request.colorX / 65536, request.colorY / 65536);
         this.#cancelColorDebounce();
         await this.#writeColor(
@@ -192,9 +167,8 @@ export class LightStripDevice extends ElgatoDevice {
         );
       })
       .addCommandHandler("moveToColorTemperature", async ({ request }) => {
-        // Approximate the requested white point on the color wheel. `temperature` is
-        // never sent: the strip has no such field, and mixing it with hue/saturation is
-        // forbidden anyway (docs/elgato-protocol.md §9).
+        // Approximate the white point on the wheel: the strip has no `temperature`
+        // (docs/elgato-protocol.md §9).
         const mireds = clamp(
           Math.round(request.colorTemperatureMireds),
           STRIP_CT_MIN_MIREDS,
@@ -210,16 +184,8 @@ export class LightStripDevice extends ElgatoDevice {
       });
   }
 
-  /**
-   * Matter Off, and a level command cropped to off. A bare `{on: 0}` destroys a running
-   * scene and reverts the strip to its previous HSV state (docs/elgato-protocol.md §8),
-   * so the next on replays the cached scene either way.
-   *
-   * With `preserveSceneOnOff`, the cached scene goes out with `on: 0` in the same body
-   * instead, and the strip parks off with the scene still stored (addendum, "`on: 0`
-   * sent in the same body as a scene"). Never `brightness: 0` as an off: that leaves
-   * the light on at zero output (§10, quirk 3).
-   */
+  // A bare `{on: 0}` destroys a scene (docs/elgato-protocol.md §8); with preserveSceneOnOff the
+  // scene goes out with `on: 0` and the strip parks with it (Addendum).
   async #switchOff(generation: number, skip: readonly OwnedAttribute[]): Promise<void> {
     if (this.#sceneActive) this.#resumeScene = true;
     const scene = this.#canPark() ? this.#cachedScene : undefined;
@@ -235,8 +201,7 @@ export class LightStripDevice extends ElgatoDevice {
       await this.#parkRejected(error, scene, generation, skip);
       return;
     }
-    // Outside the try: the park landed, so a failure from here on must not turn into
-    // a bare off that would destroy it.
+    // Outside the try: the park landed, and a bare off now would destroy it.
     try {
       await this.applyEcho(response, skip);
     } catch (error) {
@@ -244,12 +209,8 @@ export class LightStripDevice extends ElgatoDevice {
     }
   }
 
-  /**
-   * Park only from a settled state. A write still queued or in flight, or a color change
-   * waiting in the debounce, may already have destroyed the scene on the device, and
-   * the queue would fold that write into the scene body and drop it (writeQueue.ts).
-   * Then the plain v0.1 off is the right answer.
-   */
+  // Only when settled: a pending write may have destroyed the scene already, and the queue
+  // would fold it into the scene body and drop it.
   #canPark(): boolean {
     return (
       this.#preserveSceneOnOff &&
@@ -261,7 +222,6 @@ export class LightStripDevice extends ElgatoDevice {
     );
   }
 
-  /** The scene-preserving off did not land. Decide whether a bare off should follow. */
   async #parkRejected(
     error: unknown,
     scene: SceneLightState,
@@ -269,35 +229,25 @@ export class LightStripDevice extends ElgatoDevice {
     skip: readonly OwnedAttribute[],
   ): Promise<void> {
     const message = (error as Error).message;
-    // The issue asked for a fallback on any throw. Only a refusal from the strip (an
-    // HTTP error status, or an `errors` body) proves the park did not land, though. A
-    // timeout, a reset or a garbled 200 may hide a park that did, which a bare off
-    // would then destroy, and a second write to a light that did not answer the first
-    // costs another full timeout. So log it the way `write` does and let the next
-    // poll reconcile, as v0.1 does for a failed off.
+    // Only a refusal proves the park did not land; a timeout may hide one that did, which a
+    // bare off would destroy. So the next poll reconciles instead.
     if (!(error instanceof ElgatoHttpError) || !error.refused) {
       this.log.error(`${this.deviceName} did not accept the change: ${message}`);
       return;
     }
-    // A newer on or off overtook this one while the strip was answering. Sending the
-    // bare off now would land after it and switch the light off behind its back.
+    // A newer on or off overtook this one; a bare off now would land after it.
     if (generation !== this.#powerGeneration) {
       this.log.debug(`${this.deviceName}: could not park "${scene.name}" (${message}), superseded`);
       return;
     }
-    // The light going off is not optional: one bare off, and no retry of the scene
-    // body. The Strip 400s anything it dislikes (§6).
+    // One bare off, no retry of a body the Strip 400s (docs/elgato-protocol.md §6).
     this.log.debug(
       `${this.deviceName}: could not park "${scene.name}" (${message}), switching off without it`,
     );
     await this.write({ on: 0 }, skip);
   }
 
-  /**
-   * Controllers send hue and saturation as two separate commands. Without a debounce
-   * every color change is two PUTs, and the first one uses a stale companion value
-   * (docs/matterbridge-api-cheatsheet.md §4).
-   */
+  // Controllers send hue and saturation separately (docs/matterbridge-api-cheatsheet.md §4).
   #scheduleColorWrite(): void {
     this.#cancelColorDebounce();
     this.#colorTimer = setTimeout(() => {
@@ -311,7 +261,6 @@ export class LightStripDevice extends ElgatoDevice {
     this.#colorTimer = undefined;
   }
 
-  /** Write whatever hue/saturation is pending right now. Exposed so tests need no fake timers. */
   async flushPendingColor(): Promise<void> {
     this.#cancelColorDebounce();
     if (this.#pendingHue === undefined && this.#pendingSaturation === undefined) return;
@@ -332,8 +281,7 @@ export class LightStripDevice extends ElgatoDevice {
     extraSkip: readonly OwnedAttribute[] = [],
   ): Promise<void> {
     this.#resumeScene = false;
-    // No `on` field: a color command must not power the light on by itself, or the
-    // reported OnOff state and the physical light disagree.
+    // No `on`: a color command must not power the light on, or OnOff would disagree.
     await this.write(
       { hue: toElgatoHue(matterHue), saturation: toElgatoSaturation(matterSaturation) },
       ["hue", "saturation", ...extraSkip],
@@ -348,11 +296,9 @@ export class LightStripDevice extends ElgatoDevice {
     const push = this.attributeWriter(options.seed);
 
     this.#sceneActive = isSceneState(light);
-    // Parked is still scene mode: cache it, report off, keep the scene master level.
     this.#sceneParked = this.#sceneActive && light.on === 0;
     if (isSceneState(light)) {
-      // Persist only a scene that is new. A strip parked in a scene reports it on every
-      // poll all night, and each save is a disk write (an SD card, on a Pi).
+      // Saved only when new: a parked strip reports its scene every poll all night.
       const changed = !this.#cachedScene || !sameScene(this.#cachedScene, light);
       this.#cachedScene = light;
       if (changed) this.#sceneStore?.save(this.serial, light);
@@ -360,14 +306,10 @@ export class LightStripDevice extends ElgatoDevice {
 
     if (!skip.includes("onOff")) await push(OnOff.id, "onOff", light.on === 1, this.log);
     if (light.brightness !== undefined && !skip.includes("level")) {
-      // In scene mode `brightness` is the scene master level, the closest thing to a
-      // dimmer the strip exposes while a scene plays.
       await push(LevelControl.id, "currentLevel", toMatterLevel(light.brightness), this.log);
     }
 
-    // While a scene is playing there are no hue/saturation fields at all, so keep the
-    // last known color rather than reporting 0/0. On a cold seed there is no last
-    // known color, so use the scene's first keyframe instead.
+    // A scene has no hue/saturation: keep the last color, or on a cold seed use keyframe one.
     if (this.#sceneActive) {
       const first = options.seed ? this.#cachedScene?.scene[0] : undefined;
       if (first) {
@@ -393,26 +335,19 @@ export class LightStripDevice extends ElgatoDevice {
         this.log,
       );
     }
-    // Never from a command handler: matterbridge does not sync colorMode itself, and
-    // the reference plugins set it only on the update path
-    // (docs/matterbridge-api-cheatsheet.md §4).
+    // Never from a command handler (docs/matterbridge-api-cheatsheet.md §4).
     if (!options.command && (light.hue !== undefined || light.saturation !== undefined)) {
       await this.#setColorMode(ColorControl.ColorMode.CurrentHueAndCurrentSaturation);
     }
   }
 
-  /**
-   * `configureColorControlMode` writes without diffing, so calling it on every poll
-   * logs a "0 to 0" change for colorMode and enhancedColorMode every few seconds.
-   * The strip only ever moves between two modes, so remember which one is set.
-   */
+  // `configureColorControlMode` does not diff, and would log "0 to 0" on every poll.
   async #setColorMode(mode: ColorControl.ColorMode): Promise<void> {
     if (this.#colorMode === mode) return;
     this.#colorMode = mode;
     await this.endpoint.configureColorControlMode(mode);
   }
 
-  /** Shutdown path: push the debounced color out before the queue is drained. */
   override async flush(): Promise<void> {
     await this.flushPendingColor();
     await super.flush();

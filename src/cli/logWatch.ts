@@ -1,16 +1,5 @@
-/**
- * Reading the pairing code out of Matterbridge's log.
- *
- * Deliberately separated from the process plumbing: the interesting logic is
- * "which line means what", and that is testable against captured log text.
- * Matterbridge prints (verified against 3.10.8):
- *
- *   [Commissioning] Matterbridge is uncommissioned passcode: … manual pairing code: 05671110155
- *   [Matterbridge] QR Code URL: https://project-chip.github.io/…?data=MT:Y.K90Q1212JLFX5DD00
- *   [Matterbridge] Manual pairing code 05671110155 discriminator 3840 …
- */
+// Patterns checked against Matterbridge 3.10.8's log lines; test/cli.test.ts holds samples.
 
-// Docker log output is ANSI-colored; matching ESC here is the whole point.
 // oxlint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\u001B\[[0-9;]*[A-Za-z]/g;
 
@@ -39,7 +28,6 @@ function lastMatch(pattern: RegExp, text: string): string | undefined {
   return found;
 }
 
-/** The most recent pairing details in a chunk of log text. */
 export function scanLogs(text: string): PairingInfo {
   const clean = stripAnsi(text);
   return {
@@ -49,7 +37,6 @@ export function scanLogs(text: string): PairingInfo {
   };
 }
 
-/** Nothing more will arrive: either it is paired already, or we have the code. */
 export function isPairingComplete(info: PairingInfo): boolean {
   return info.commissioned || (info.manualPairingCode !== undefined && info.qrUrl !== undefined);
 }
@@ -70,11 +57,6 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-/**
- * Polls the log until the pairing code shows up or the deadline passes. Polling
- * rather than streaming keeps this a pure function of `readLogs`, which is what
- * makes it testable. `docker logs` is cheap enough to call every second.
- */
 export async function waitForPairing(options: WaitOptions): Promise<WaitResult> {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;

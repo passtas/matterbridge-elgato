@@ -1,13 +1,5 @@
-/**
- * Picking the LAN network interface.
- *
- * Matterbridge needs `--mdnsinterface` on any host with more than one external
- * interface (its own README-DOCKER.md says so), and a machine that runs Docker
- * always has
- * several: docker0, a br-* per user-defined network, maybe a VPN. Getting this
- * wrong is the single most common reason a bridge never appears in Google Home,
- * so the CLI picks the interface itself and explains the choice.
- */
+// Matterbridge needs `--mdnsinterface` on a host with several interfaces, and a Docker host always
+// has several; a wrong pick is the commonest reason a bridge never shows up in Google Home.
 
 import type { NetworkInterfaceInfo } from "node:os";
 
@@ -23,17 +15,8 @@ export type InterfacePick = {
   reason: string;
 };
 
-/**
- * Virtual interfaces that are never the LAN: docker's own bridges, per-container
- * veth pairs, VPN and overlay networks, loopback, libvirt.
- */
 export const VIRTUAL_INTERFACE_PATTERN = /^(docker|br-|veth|tailscale|lo|virbr|wg|zt)/;
 
-/**
- * Every interface with a usable IPv4 address, virtual ones included. An explicit
- * `--interface` is checked against this rather than against the candidate list,
- * so someone who really wants a bridge interface can still name one.
- */
 export function listAddressableInterfaces(
   interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>,
 ): InterfaceCandidate[] {
@@ -58,10 +41,6 @@ export function listCandidates(
   return candidates.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/**
- * `ip route show default` prints one line per default route, lowest metric first:
- *   default via 192.168.1.1 dev enx001a2b3c4d5e proto static metric 50
- */
 export function parseDefaultRouteInterface(routeOutput: string): string | undefined {
   for (const line of routeOutput.split("\n")) {
     if (!line.startsWith("default")) continue;
@@ -76,10 +55,6 @@ export type InterfaceChoice =
   | { kind: "picked"; pick: InterfacePick }
   | { kind: "ambiguous"; candidates: InterfaceCandidate[] };
 
-/**
- * Deterministic part of the decision: default route wins, then a lone candidate,
- * otherwise the caller has to ask.
- */
 export function chooseInterface(
   candidates: readonly InterfaceCandidate[],
   defaultRouteInterface: string | undefined,

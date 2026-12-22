@@ -1,8 +1,3 @@
-/**
- * The Matterbridge dynamic platform: discovery, then one bridged endpoint per light,
- * then the poll loop that keeps the Matter attributes in step with the devices.
- */
-
 import { isIP } from "node:net";
 
 import {
@@ -54,23 +49,13 @@ import { PluginStorage, type RememberedLight } from "./pluginStorage.ts";
 const REQUIRED_MATTERBRIDGE_VERSION = "3.10.0";
 
 export interface ProbeOptions {
-  /** The name from the manual `devices` list, which wins over everything else. */
   name?: string;
-  /** mDNS instance name: the fallback label, and the light's key in the retry queue. */
   instanceName?: string;
   model?: string;
-  /**
-   * The light's `.local` name, from its SRV record or a manual `devices` host. When a
-   * probe gets no answer, mDNS is asked for its address and that is probed too.
-   */
   hostname?: string;
 }
 
-/**
- * What one probe came to. Only `unreachable` (no HTTP answer at all, and not the MK.2's
- * closed socket) is worth another try; `busy` means another probe of the same host or
- * serial is running and will report for itself.
- */
+// `busy`: another probe of the same host or serial is running and will report for itself.
 type ProbeOutcome =
   | { kind: "registered"; device: ElgatoDevice }
   | { kind: "known"; device: ElgatoDevice | undefined }
@@ -78,11 +63,8 @@ type ProbeOutcome =
   | { kind: "busy" }
   | { kind: "dropped" };
 
-/**
- * The light answered, but its battery probe did not. The PowerSource features cannot
- * change once the endpoint is built, so the whole registration probe counts as
- * unanswered and goes to the retry queue rather than building a guess.
- */
+// PowerSource features are fixed once the endpoint is built, so a light whose battery
+// probe goes unanswered is retried as a whole rather than built on a guess.
 class BatteryProbeUnanswered extends Error {
   constructor(message: string) {
     super(message);
@@ -100,7 +82,6 @@ interface LightBuild {
   offline: boolean;
 }
 
-/** A light whose probe failed for a transport reason, waiting for its next try. */
 export interface PendingProbe {
   host: string;
   options: ProbeOptions;
@@ -112,7 +93,6 @@ export interface PendingProbe {
 export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   readonly registry = new DeviceRegistry();
   readonly devices = new Map<string, ElgatoDevice>();
-  /** Poll timers, wrapped so `onShutdown` can clear them and tests can drive them. */
   intervals: { interval: NodeJS.Timeout; callback: () => Promise<void> }[] = [];
 
   readonly #storage = new PluginStorage(this.log, () => this.context);
@@ -122,37 +102,27 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     save: (serial, scene) => this.#storage.rememberScene(serial, scene),
   };
   #discovery: ElgatoDiscovery | undefined;
-  /** Probes in flight, so two announcements of one light cannot both register it. */
   #probingHosts = new Set<string>();
   #probingSerials = new Set<string>();
-  /** Hosts and serials the white/black list rejected, so mDNS does not re-probe forever. */
+  // Rejected by the white/black list, so mDNS announcements never re-probe them.
   #skippedHosts = new Set<string>();
   #skippedSerials = new Set<string>();
   #polling = false;
   #discoveryTasks: Promise<void>[] = [];
-  /**
-   * Lights that did not answer, by mDNS instance name (manual hosts by their host
-   * string), so the IPv4 and `.local` announcements of one light share an entry.
-   */
+  // Keyed by mDNS instance name, so a light's IPv4 and `.local` announcements share an entry.
   readonly #pending = new Map<string, PendingProbe>();
-  /** Keys of lights that registered, so a late failed probe of one is not news. */
   readonly #registeredKeys = new Set<string>();
-  /** The configured `devices`, so an announcement of one of them keeps its `name`. */
   #manual: ManualDevice[] = [];
-  /** Each registered light's `.local` name, to look it up again if it moves. */
   readonly #hostnames = new Map<string, string>();
-  /** Registered lights that stopped answering, and when to look up their name next. */
   readonly #relocating = new Map<string, { delayMs: number; dueAt: number }>();
-  /** Restored from storage, not yet confirmed by serial; never polled (old address may be reused). */
+  // Restored, not yet confirmed by serial; never polled, as the old address may be reused.
   readonly #unconfirmed = new Map<string, { delayMs: number; dueAt: number }>();
   #retrying = false;
-  /** Set once `onConfigure` has seeded the first batch; later lights seed themselves. */
   #configured = false;
   #stopped = false;
-  /** Unanswered battery probes per serial, for `BATTERY_PROBE_ATTEMPTS`. */
   readonly #batteryMisses = new Map<string, number>();
 
-  /** Overridden by tests to browse a fake bonjour instead of the LAN. */
+  // Tests swap in a fake bonjour.
   createDiscovery = (): ElgatoDiscovery => new ElgatoDiscovery();
 
   constructor(matterbridge: PlatformMatterbridge, log: AnsiLogger, config: PlatformConfig) {
@@ -170,12 +140,10 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.log.info("Initializing the Elgato platform");
   }
 
-  /** Lights found on the network that this plugin cannot drive yet, see elgato/unsupported.ts. */
   get unsupportedCount(): number {
     return this.#unsupported.count;
   }
 
-  /** The retry queue, by key, as a copy for logging and tests. */
   get pendingRetries(): Map<string, PendingProbe> {
     return new Map([...this.#pending].map(([key, entry]) => [key, { ...entry }]));
   }
@@ -193,9 +161,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       hostname: parseHost(device.host).host,
     }));
     const browse = mdnsEnabled(this.config);
-    // A `.local` host in the list needs the mDNS socket even with browsing off: a
-    // container cannot resolve the name (docs/how-it-works.md, "Addresses from mDNS").
-    // The socket alone finds no lights, so "only the manual list" still holds.
+    // A `.local` host needs the mDNS socket even with browsing off: a container cannot
+    // resolve the name (docs/how-it-works.md, "Addresses from mDNS").
     if (browse || manual.some((device) => isMdnsName(device.hostname))) {
       this.#discovery = this.createDiscovery();
       this.#discovery.on("warning", (error) => {
@@ -205,7 +172,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
 
     // Before browsing starts, so a light's configured name wins over its mDNS one.
-    // One that does not answer now is queued and retried from onConfigure on.
     for (const { host, name, hostname } of manual) {
       await this.addDeviceByHost(host, {
         ...(name === undefined ? {} : { name }),
@@ -218,7 +184,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         this.#trackDiscovery(this.addDiscoveredService(service));
       });
       this.#discovery.on("down", (service) => {
-        // Keep the endpoint registered; the poll loop flips `reachable` on its own.
+        // The endpoint stays; the poll loop flips `reachable`.
         this.log.debug(`mDNS: ${service.instanceName} at ${service.host} went down`);
       });
       this.#discovery.start();
@@ -237,7 +203,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     );
   }
 
-  /** A light missing from the aggregator at startup loses its room in Google Home (#15). */
+  // A light missing from the aggregator at startup loses its room in Google Home (#15).
   async #restoreRemembered(): Promise<number> {
     let restored = 0;
     for (const [serial, light] of this.#storage.lights()) {
@@ -284,8 +250,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.#configured = true;
     const interval = pollIntervalMs(this.config);
     this.addInterval(() => this.pollAll(), interval);
-    // Its own timer, never a step of pollAll: a retry can take the full 5 s HTTP
-    // timeout, and the lights that do answer must not wait behind it.
+    // Its own timer: a retry can take the full 5 s HTTP timeout, and polling must not wait.
     this.addInterval(() => this.retryPending(), RETRY_TICK_MS);
     this.log.info(`Polling ${this.devices.size} device(s) every ${interval} ms`);
   }
@@ -299,8 +264,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.#unconfirmed.clear();
     this.#discovery?.stop();
     this.#discovery = undefined;
-    // Push out any debounced color write and let the queues drain, but never let a
-    // wedged device hold the whole bridge's shutdown open.
+    // Bounded, so a wedged device cannot hold the bridge's shutdown open.
     let flushTimer: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.all([...this.devices.values()].map((device) => device.flush())),
@@ -316,11 +280,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     if (this.config.unregisterOnShutdown === true) await this.unregisterAllDevices(500);
   }
 
-  /**
-   * Poll every device in turn, since the lights serialize concurrent requests anyway.
-   * A tick is skipped while the previous one is still running: two unreachable devices
-   * at a 5 s HTTP timeout overrun the 3 s interval, and the backlog would grow forever.
-   */
+  // Skips a tick while the last one runs: two dead lights at a 5 s HTTP timeout overrun
+  // the 3 s interval. Sequential, since the lights serialize requests anyway.
   async pollAll(): Promise<void> {
     if (this.#polling) {
       this.log.debug("Poll still running, skipping this tick");
@@ -337,12 +298,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  // ---- device creation ----------------------------------------------------
-
-  /** One `_elg._tcp` announcement. Public so tests can drive discovery without multicast. */
   async addDiscoveredService(service: DiscoveredService): Promise<void> {
-    // The advertised port only shows when it is not 9123, so a real light's key is
-    // its bare address, the same string a manual `devices` entry would use.
+    // The same string a manual `devices` entry would use: the port shows only when not 9123.
     const host = formatHost(service.host, service.port);
     this.log.debug(`mDNS: ${service.instanceName} at ${host}`);
     if (usesTlsTransport(service)) {
@@ -350,10 +307,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       this.#pending.delete(service.instanceName);
       return;
     }
-    // A light from the `devices` list that was off at startup can be announced
-    // before its retry comes round. It must register under its configured name
-    // even so, or the next restart renames it and controllers see a new device
-    // (docs/matterbridge-api-cheatsheet.md §3).
+    // A `devices` light announced before its retry must still get its configured name, or
+    // controllers see a new device after a restart (docs/matterbridge-api-cheatsheet.md §3).
     const manual = this.#manualEntryFor(service);
     const device = await this.addDeviceByHost(host, {
       instanceName: service.instanceName,
@@ -367,26 +322,19 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  /** The `devices` entry, not yet registered, for an announced light: by address or name, and port. */
   #manualEntryFor(service: DiscoveredService): ManualDevice | undefined {
     const names = new Set(
       [service.host, service.hostname].flatMap((name) => (name ? [normalizeName(name)] : [])),
     );
     const port = service.port || ELGATO_PORT;
     return this.#manual.find((entry) => {
-      // An entry that has its light already: whatever answers at that address now is
-      // another light, on a lease the first one gave up, and must not take its name.
+      // Whatever answers at a registered entry's address now is another light on a reused lease.
       if (this.#registeredKeys.has(entry.host)) return false;
       const configured = parseHost(entry.host);
       return (configured.port ?? ELGATO_PORT) === port && names.has(normalizeName(configured.host));
     });
   }
 
-  /**
-   * Probe one host and, if it is a light we do not know yet, build and register its
-   * endpoint. Idempotent: a known serial only gets its address and label refreshed.
-   * A host that does not answer at all is queued for `retryPending`.
-   */
   async addDeviceByHost(
     host: string,
     options: ProbeOptions = {},
@@ -396,14 +344,11 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     switch (outcome.kind) {
       case "unreachable": {
         const message = `Could not add the Elgato device at ${tried}: ${outcome.error.message}`;
-        // Registered meanwhile under another of its addresses (an IPv4 `up` won the
-        // race against its `.local` one): the poll loop has it from here.
+        // Registered meanwhile under another address (its IPv4 `up` won the race).
         if (this.#registeredKeys.has(key)) {
           this.log.debug(message);
           return undefined;
         }
-        // Only the first failure for a light is an error. The next announcement of a
-        // light that is still down is the same news.
         if (this.#pending.has(key)) this.log.debug(message);
         else this.log.error(message);
         this.#queueRetry(key, host, options);
@@ -413,7 +358,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         return undefined;
       case "registered":
       case "known":
-        // A fresh answer for this light supersedes whatever host it was queued under.
         this.#pending.delete(key);
         this.#registeredKeys.add(key);
         return outcome.device;
@@ -423,11 +367,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  /**
-   * Re-probe every queued light that is due. Runs on its own timer from `onConfigure`.
-   * Probes run side by side, and a tick is skipped while the previous one runs.
-   * `force` ignores the backoff, for tests.
-   */
   async retryPending(options: { force?: boolean } = {}): Promise<void> {
     if (this.#retrying || this.#stopped) return;
     this.#retrying = true;
@@ -447,13 +386,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  /**
-   * Registered lights that stopped answering at an address they have a `.local` name
-   * for, and are due a lookup. bonjour-service raises no event when a light's address
-   * changes and never expires a service (docs/how-it-works.md, "Addresses from
-   * mDNS"), so a new DHCP lease is only noticed this way. A light kept on its name
-   * is left to the OS resolver, which follows it already.
-   */
+  // bonjour-service never reports an address change (docs/how-it-works.md, "Addresses from
+  // mDNS"), so a new lease is only noticed by looking the name up again.
   #lostDevices(now: number, force: boolean): string[] {
     const due: string[] = [];
     for (const [serial, device] of this.devices) {
@@ -474,7 +408,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     return due;
   }
 
-  /** Look a lost light's name up again, and point it at the new address if it moved. */
   async #relocate(serial: string): Promise<void> {
     const hostname = this.#hostnames.get(serial);
     const state = this.#relocating.get(serial);
@@ -483,9 +416,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     if (this.#stopped) return;
     const record = this.registry.get(serial);
     if (address !== undefined && record && address !== record.client.host) {
-      // An A record is only a name's claim. Move the light only once the address
-      // answers with its serial: a cached record can be stale, and on a reused lease
-      // another light can be answering there.
+      // Move only once the new address answers with this serial: a cached record can be
+      // stale, and another light can hold a reused lease.
       const host = formatHost(address, record.client.port);
       try {
         const info = await new ElgatoClient(address, {
@@ -594,13 +526,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     });
   }
 
-  /**
-   * Probe the host as given, and when that gets no answer and the light has a
-   * `.local` name, probe the address mDNS gives for it as well. The name goes first
-   * so that an OS resolver which speaks mDNS (bare metal with nss-mdns) keeps the
-   * device on its name, following address changes; in a container the name fails
-   * at once and the address is used (docs/how-it-works.md, "Addresses from mDNS").
-   */
+  // The name goes first, so a resolver with nss-mdns keeps the light on it across moves; in a
+  // container it fails at once (docs/how-it-works.md, "Addresses from mDNS").
   async #probeWithFallback(
     host: string,
     options: ProbeOptions,
@@ -616,9 +543,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     return { outcome: await this.#probe(resolved, options), tried: resolved };
   }
 
-  /** One HTTP probe of one host, classified for `addDeviceByHost` and `#retry`. */
   async #probe(host: string, options: ProbeOptions): Promise<ProbeOutcome> {
-    // A rejected device must not be re-probed over HTTP on every mDNS announcement.
     if (this.#skippedHosts.has(host) || this.#unsupported.has(host)) return { kind: "dropped" };
     if (this.#probingHosts.has(host)) return { kind: "busy" };
     this.#probingHosts.add(host);
@@ -635,9 +560,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         return { kind: "dropped" };
       }
 
-      // Re-check after the await: the same light can announce itself under two host
-      // strings (an IPv4 `up` and an `srv-update` with the hostname) at the same time,
-      // and the check before the await would let both through to registerDevice.
+      // Checked after the await: one light can announce an IPv4 `up` and an `srv-update`
+      // at once, and both would reach registerDevice.
       if (this.registry.has(serial)) {
         if (options.hostname !== undefined) this.#hostnames.set(serial, options.hostname);
         return {
@@ -655,15 +579,13 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       // Before the MK.2 check: a dropped battery probe can look like an empty reply.
       if (error instanceof BatteryProbeUnanswered) return { kind: "unreachable", error };
       if (error instanceof ElgatoHttpError && error.status === 0) {
-        // An MK.2 light accepts the connection and then closes it without answering.
-        // Not proof on its own, so this one is retried later (elgato/unsupported.ts).
+        // An MK.2 closes the socket without answering; not proof alone, so retried later.
         if (error.emptyReply) {
           this.#unsupported.note(host, options.model ?? deviceTypeName(undefined), {
             permanent: false,
           });
           return { kind: "dropped" };
         }
-        // No answer at all: off, rebooting, or a name this resolver cannot look up.
         return { kind: "unreachable", error };
       }
       this.log.error(`Could not add the Elgato device at ${host}: ${(error as Error).message}`);
@@ -674,11 +596,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  /**
-   * Build the Matter endpoint for a light we have just identified and hand it to
-   * matterbridge. Split out of `addDeviceByHost` so that the probe there is only
-   * about "is this a light, and is it new".
-   */
   async #registerLight(
     host: string,
     client: ElgatoClient,
@@ -687,16 +604,14 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   ): Promise<ElgatoDevice | undefined> {
     const serial = info.serialNumber;
     const light = (await client.getLights()).lights[0];
-    // Shut down while that was out: registering now would put an endpoint on an
-    // aggregator that is going away, with no poll timer to drive it.
+    // Shut down meanwhile: the aggregator is going away.
     if (this.#stopped) return undefined;
     if (!light) {
       this.log.error(`The Elgato device at ${host} reported no lights, skipping it`);
       return undefined;
     }
     const capability = detectCapability(light);
-    // The first name we ever saw for this serial is what feeds `uniqueId`
-    // (docs/matterbridge-api-cheatsheet.md §3).
+    // The first name seen for a serial feeds `uniqueId` (docs/matterbridge-api-cheatsheet.md §3).
     const deviceName =
       options.name ??
       this.#storage.nameOf(serial) ??
@@ -709,8 +624,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       return undefined;
     }
 
-    // Before the endpoint exists: the answer picks the PowerSource feature set, and
-    // matter.js fixes that when the endpoint is built.
+    // Before the endpoint exists: matter.js fixes the PowerSource features at build.
     const battery = await this.#probeBattery(client, serial, deviceName);
     if (this.#stopped) return undefined;
     if (options.hostname !== undefined) this.#hostnames.set(serial, options.hostname);
@@ -793,16 +707,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     await this.#storage.rememberLight(serial, light);
   }
 
-  /**
-   * Ask the light once whether it has a battery (ElgatoClient.probeBattery). A light
-   * that answers 404 is never asked again, and that is logged at debug only, so a Key
-   * Light Air or a Light Strip costs one request at registration and nothing in the
-   * log. A probe that gets no usable answer throws `BatteryProbeUnanswered`, which
-   * `#probe` reports as `unreachable`, so the light is retried rather than built on a
-   * guess: the endpoint cannot change its PowerSource features later. After
-   * `BATTERY_PROBE_ATTEMPTS` such probes the light is added without a battery, since
-   * it works otherwise, and a restart asks again.
-   */
   async #probeBattery(
     client: ElgatoClient,
     serial: string,
@@ -831,7 +735,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
-  /** Refresh an already-registered device's address and label. */
   async #refreshKnownDevice(
     serial: string,
     address: string,
@@ -861,7 +764,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     );
   }
 
-  /** Wait for every announcement handled so far, including ones they started themselves. */
+  // Loops because a task can start further discovery tasks.
   async #settleDiscovery(): Promise<void> {
     while (this.#discoveryTasks.length > 0) {
       const tasks = this.#discoveryTasks;
@@ -869,8 +772,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       await Promise.all(tasks);
     }
   }
-
-  // ---- interval helpers (mirrors the official dynamic-platform example) ----
 
   addInterval(callback: () => Promise<void>, intervalTime: number): NodeJS.Timeout {
     const interval = setInterval(
@@ -881,7 +782,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     return interval;
   }
 
-  /** Drives the poll loop deterministically from tests, without waiting on real time. */
   async executeIntervals(times: number, pauseTime = 0): Promise<void> {
     for (let i = 0; i < times; i += 1) {
       for (const { callback } of this.intervals) await callback();

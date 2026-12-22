@@ -1,10 +1,4 @@
-/**
- * Device records keyed by `accessory-info.serialNumber`.
- *
- * Not keyed by the mDNS TXT `id`: on the Light Strip that value is neither the MAC
- * nor stable (docs/elgato-protocol.md §1). An IP change updates the record in place
- * so the Matter endpoint and its identity survive DHCP.
- */
+// Keyed by serial, never the TXT `id`, which is not stable (docs/elgato-protocol.md §1).
 
 import type { ElgatoClient } from "./client.ts";
 import type { AccessoryInfo, BatteryInfo, LightCapability } from "./types.ts";
@@ -36,7 +30,6 @@ export class DeviceRegistry {
     this.#bySerial.set(record.serial, record);
   }
 
-  /** Point a known device at a new address. Returns true when it actually moved. */
   updateHost(serial: string, host: string): boolean {
     const record = this.#bySerial.get(serial);
     if (!record || record.client.host === host) return false;

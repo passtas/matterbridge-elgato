@@ -1,13 +1,8 @@
-/**
- * Argument parsing for `matterbridge-elgato`. Hand-rolled: the CLI must run from
- * `npx` on a machine that has nothing but Node and Docker, so it uses node
- * built-ins only and takes no runtime dependencies.
- */
+// Hand-rolled: the CLI runs from `npx` on a host with only Node and Docker, so no dependencies.
 
 export const DEFAULT_IMAGE = "ghcr.io/passtas/matterbridge-elgato:latest";
 export const DEFAULT_DIR = "matterbridge-elgato";
 export const DEFAULT_FRONTEND_PORT = 8283;
-/** Matterbridge takes a while to come up, publish mDNS and print the QR. */
 export const DEFAULT_WAIT_MS = 90_000;
 
 export type Command = "setup" | "status" | "logs" | "help" | "version";
@@ -21,11 +16,10 @@ export type CliOptions = {
   yes: boolean;
   start: boolean;
   json: boolean;
-  /** Extra arguments handed straight to `compose logs` / `docker logs`. */
   passthrough: string[];
 };
 
-/** `erasableSyntaxOnly` rules out class fields, so this is a tagged plain Error. */
+// `erasableSyntaxOnly` rules out a subclass with fields, so this is a tagged plain Error.
 export type CliError = Error & { name: "CliError"; code: number };
 
 export function cliError(message: string, code = 1): CliError {
@@ -67,7 +61,6 @@ export function parseArgs(argv: readonly string[]): CliOptions {
   while (rest.length > 0) {
     const token = rest.shift() as string;
 
-    // `--flag=value` is normalized to `--flag value` before dispatch.
     let flag = token;
     let inline: string | undefined;
     const eq = token.indexOf("=");
@@ -122,7 +115,6 @@ export function parseArgs(argv: readonly string[]): CliOptions {
           commandSeen = true;
           break;
         }
-        // `logs` forwards anything it does not understand (-f, --tail 50, ...).
         if (options.command === "logs") {
           options.passthrough.push(token);
           break;

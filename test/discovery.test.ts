@@ -1,7 +1,4 @@
-/**
- * Real multicast: the mock advertises `_elg._tcp`, the plugin's browser finds it.
- * Skips cleanly where multicast is unavailable (containers, restricted CI runners).
- */
+// Real multicast; skips where it is unavailable (containers, restricted CI runners).
 
 import type { AnsiLogger } from "matterbridge/logger";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -134,7 +131,7 @@ describe("mDNS browse", () => {
     expect(found.port).toBe(mock.port);
     expect(found.txt.dt).toBe("200");
     expect(found.txt.md).toContain("Elgato Key Light Air");
-    // txt.id is captured but must never be used as the registry key.
+    // Captured, but never the registry key (docs/elgato-protocol.md §1).
     expect(found.txt.id).toBe("3C:6A:9D:00:00:01");
   });
 
@@ -184,7 +181,6 @@ describe("UnsupportedDevices", () => {
     expect(devices.count).toBe(0);
     expect(log.debug).toHaveBeenCalledWith(expect.stringContaining("again"));
 
-    // A second sighting is the same news, so it is not announced twice.
     devices.note(FLAKY, "Elgato light", { permanent: false });
     expect(devices.has(FLAKY)).toBe(true);
     expect(log.info).toHaveBeenCalledTimes(1);
@@ -193,8 +189,7 @@ describe("UnsupportedDevices", () => {
 });
 
 describe("an announcement that carries only the .local name", () => {
-  // What the production Key Light Mini sent: an `up` whose packet held no A record, so
-  // bonjour-service left `addresses` empty and never filled it in later
+  // A real Key Light Mini's `up` held no A record, so `addresses` stayed empty for good
   // (docs/how-it-works.md, "Addresses from mDNS").
   const MINI_HOST = "Elgato-Key-Light-Mini-0A0B.local";
   const MINI = announcement({ name: "Elgato Key Light Mini 0A0B", host: MINI_HOST, port: 9123 });

@@ -1,15 +1,5 @@
-/**
- * End-to-end check of `matterbridge-elgato setup` against the real image.
- *
- * Opt-in (`ELGATO_DOCKER_E2E=1 npm test`): it needs Docker, a compose binary and
- * a locally built `matterbridge-elgato:dev`, so CI skips it.
- *
- * The generated stack asks for `network_mode: host`, which is mandatory in
- * production but would collide with any Matterbridge already on the host. So the
- * test does what the brief prescribes: run `setup --no-start`, rewrite the one
- * line that makes it host-networked into a published port, start it itself, and
- * assert that the CLI's own log watcher finds the pairing code in the real logs.
- */
+// Opt-in (`ELGATO_DOCKER_E2E=1`): needs Docker, compose and a local `matterbridge-elgato:dev`.
+// Host networking is swapped for a published port so a Matterbridge on the host is untouched.
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -58,7 +48,6 @@ suite("setup against the real image", () => {
   });
 
   it("writes a stack, starts it, and the log watcher finds the pairing code", async () => {
-    // 1. The CLI writes the files (and nothing else) with --no-start.
     const deps = { ...defaultDeps(), writer: bufferWriter() };
     const code = await runCli(
       [
@@ -81,7 +70,7 @@ suite("setup against the real image", () => {
     expect(generated).toContain("network_mode: host");
     expect(generated).toContain(`image: ${IMAGE}`);
 
-    // 2. Seed the plugin config so the run needs no LAN discovery at all.
+    // Seeded so the run needs no LAN discovery.
     writeFileSync(
       join(directory, "data", ".matterbridge", "matterbridge-elgato.config.json"),
       JSON.stringify(
@@ -101,8 +90,7 @@ suite("setup against the real image", () => {
       "utf8",
     );
 
-    // 3. Swap host networking for a published port so nothing on the host moves,
-    //    and with it the interface name, which is eth0 inside a bridged container.
+    // The interface name changes with it: eth0 inside a bridged container.
     writeFileSync(
       composeFile,
       generated
@@ -114,13 +102,11 @@ suite("setup against the real image", () => {
       "utf8",
     );
 
-    // 4. Start it ourselves.
     execFileSync(variant.command, [...variant.prefix, "up", "-d"], {
       cwd: directory,
       encoding: "utf8",
     });
 
-    // 5. The production code path: poll the real logs until the code shows up.
     const result = await waitForPairing({
       readLogs: () => {
         const logs = spawnRunner(variant.command, logsArgs(variant, ["--tail", "500"]), {
@@ -137,18 +123,16 @@ suite("setup against the real image", () => {
     expect(result.info.manualPairingCode).toMatch(/^\d{11}$/);
     expect(result.info.qrUrl).toMatch(/qrcode\.html\?data=MT:/);
 
-    // 6. The entrypoint auto-registered the plugin on this fresh data directory.
+    // The entrypoint registers the plugin on a fresh data directory.
     const logs = spawnRunner(variant.command, logsArgs(variant, ["--tail", "1000"]), {
       cwd: directory,
     });
-    // These are Matterbridge's own lines, so the assertions do not depend on the
-    // exact wording of the entrypoint script.
+    // Matterbridge's own lines, not the entrypoint script's wording.
     const text = stripAnsi(logs.stdout + logs.stderr);
     expect(text).toContain("Added plugin matterbridge-elgato");
     expect(text).toContain("Using mdnsinterface eth0");
     expect(text).toContain(`:${FRONTEND_PORT}`);
 
-    // 7. `status` sees the same thing.
     const statusDeps = { ...defaultDeps(), writer: bufferWriter() };
     expect(await runCli(["status", "--dir", directory, "--json"], statusDeps)).toBe(0);
     expect(JSON.parse(statusDeps.writer.lines.join("\n"))).toMatchObject({

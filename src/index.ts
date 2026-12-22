@@ -1,7 +1,4 @@
-/**
- * Plugin entry point. Matterbridge calls the default export with
- * `(getPlatformMatterbridge(), log, config)` and refuses to load a plugin without it.
- */
+// Matterbridge refuses to load a plugin without this default export.
 
 import type { PlatformConfig, PlatformMatterbridge } from "matterbridge";
 import type { AnsiLogger } from "matterbridge/logger";

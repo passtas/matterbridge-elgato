@@ -34,8 +34,6 @@ import { isPairingComplete, scanLogs, stripAnsi, waitForPairing } from "../src/c
 import { bufferWriter, processWriter } from "../src/cli/output.ts";
 import { defaultDeps, readVersion, resolveDir, runCli, type CliDeps } from "../src/cli/run.ts";
 
-/* ------------------------------------------------------------------ fixtures */
-
 const ESC = String.fromCharCode(27);
 
 /** The shape of a real fresh-volume run (Matterbridge 3.10.8), with made-up values. */
@@ -71,7 +69,6 @@ function stubRunner(
   return { run, calls };
 }
 
-/** Default deps with an in-memory writer, so tests can assert on the output. */
 function deps(
   overrides: Partial<Omit<CliDeps, "writer">> = {},
 ): CliDeps & { writer: ReturnType<typeof bufferWriter> } {
@@ -124,8 +121,6 @@ afterEach(() => {
     rmSync(temporaryDirectories.pop() as string, { recursive: true, force: true });
   }
 });
-
-/* ---------------------------------------------------------------------- args */
 
 describe("parseArgs", () => {
   it("defaults to help with no arguments", () => {
@@ -198,8 +193,6 @@ describe("parseArgs", () => {
   });
 });
 
-/* ---------------------------------------------------------------- interfaces */
-
 describe("interface picking", () => {
   it("keeps only non-internal IPv4 interfaces that are not virtual", () => {
     const candidates = listCandidates({
@@ -260,8 +253,6 @@ describe("interface picking", () => {
   });
 });
 
-/* ------------------------------------------------------------------- compose */
-
 describe("compose rendering", () => {
   it("renders a host-network stack with the interface in the environment", () => {
     const yaml = renderCompose({
@@ -286,8 +277,6 @@ describe("compose rendering", () => {
     expect(hostTimezone()).toMatch(/^[A-Za-z]+(\/[A-Za-z_+\-0-9]+)*$/);
   });
 });
-
-/* -------------------------------------------------------------------- docker */
 
 describe("docker preflight", () => {
   it("detects the compose plugin, the standalone binary, or neither", () => {
@@ -357,8 +346,6 @@ describe("docker preflight", () => {
   });
 });
 
-/* ------------------------------------------------------------------ logWatch */
-
 describe("pairing log watcher", () => {
   it("finds the pairing code and QR URL in real ANSI-colored output", () => {
     const info = scanLogs(REAL_LOG);
@@ -421,8 +408,6 @@ describe("pairing log watcher", () => {
     expect(result.info.manualPairingCode).toBeUndefined();
   });
 });
-
-/* ----------------------------------------------------------------- commands */
 
 const LINUX_DOCKER = {
   "docker --version": ok("Docker version 29.1.3"),
@@ -801,8 +786,6 @@ describe("runCli", () => {
     expect(resolveDir("/abs/stack", "/srv")).toBe("/abs/stack");
   });
 });
-
-/* ------------------------------------------------------------- real wiring */
 
 describe("default wiring", () => {
   it("builds deps from the real process", () => {

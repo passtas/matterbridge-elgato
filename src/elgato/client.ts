@@ -1,8 +1,3 @@
-/**
- * HTTP client for one Elgato light. Plain HTTP/1.1 on port 9123, no auth.
- * See docs/elgato-protocol.md §2 to §5.
- */
-
 import type {
   AccessoryInfo,
   BatteryInfo,
@@ -17,27 +12,17 @@ export const DEFAULT_TIMEOUT_MS = 5000;
 
 export interface ElgatoHttpErrorOptions {
   body?: string;
-  /** See `ElgatoHttpError.emptyReply`. */
   emptyReply?: boolean;
-  /** See `ElgatoHttpError.refused`. */
   refused?: boolean;
 }
 
 export class ElgatoHttpError extends Error {
-  /** HTTP status, or 0 when the request never got a response. */
+  // 0 when no response arrived.
   readonly status: number;
   readonly body: string | undefined;
-  /**
-   * The connection opened and was then closed without an HTTP reply. That is how an
-   * MK.2 light looks from here, because it wants a TLS handshake on this port
-   * (src/elgato/unsupported.ts). An offline light times out or refuses instead.
-   */
+  // Connected, then closed without a reply: how an MK.2 looks (elgato/unsupported.ts).
   readonly emptyReply: boolean;
-  /**
-   * The device answered and said no: an HTTP error status, or an `errors` body. False
-   * when no answer came, and for a 200 whose body did not parse (a truncated reply),
-   * since either way the request may still have been applied.
-   */
+  // The device said no. False for no answer or an unparsable 200: either may have been applied.
   readonly refused: boolean;
 
   constructor(message: string, status: number, options: ElgatoHttpErrorOptions = {}) {
@@ -50,25 +35,15 @@ export class ElgatoHttpError extends Error {
   }
 }
 
-/**
- * Undici's code for "the other side closed before any HTTP response arrived". A light
- * that is merely offline times out or refuses the connection instead, which is why
- * only this one code counts as an empty reply.
- */
+// Undici's "closed before any response"; an offline light times out or refuses instead.
 const EMPTY_REPLY_CODE = "UND_ERR_SOCKET";
 
 const isEmptyReply = (error: unknown): boolean =>
   (error as { cause?: { code?: unknown } }).cause?.code === EMPTY_REPLY_CODE;
 
-/** A response body carrying an `errors` array. */
 const hasErrorBody = (body: unknown): body is ElgatoErrorBody =>
   typeof body === "object" && body !== null && Array.isArray((body as ElgatoErrorBody).errors);
 
-/**
- * Split a `host`, `host:port`, `[v6]:port` or bare IPv6 literal into its parts.
- * Devices always answer on 9123; an explicit port is only useful behind a forward
- * (and is what the tests point at the mock server with).
- */
 export const parseHost = (value: string): { host: string; port: number | undefined } => {
   const bracketed = /^\[(?<host>.+)\](?::(?<port>\d+))?$/u.exec(value);
   if (bracketed?.groups) {
@@ -82,10 +57,7 @@ export const parseHost = (value: string): { host: string; port: number | undefin
   return { host: value, port: undefined };
 };
 
-/**
- * The inverse of `parseHost`: the port is only spelled out when it is not 9123, so a
- * real light keeps the same bare host string everywhere it is used as a key.
- */
+// Port only when not 9123, so a real light keeps one bare host string as its key everywhere.
 export const formatHost = (host: string, port: number | undefined): string => {
   if (port === undefined || port === 0 || port === ELGATO_PORT) return host;
   return `${host.includes(":") ? `[${host}]` : host}:${port}`;
@@ -100,7 +72,6 @@ export class ElgatoClient {
   #host: string;
   readonly port: number;
   readonly timeoutMs: number;
-  /** Cached answer of `probeBattery`; `undefined` until the device has answered once. */
   #hasBattery: boolean | undefined;
 
   constructor(host: string, options: ElgatoClientOptions = {}) {
@@ -113,13 +84,11 @@ export class ElgatoClient {
     return this.#host;
   }
 
-  /** Devices change IP on DHCP renewal; the device record follows them in place. */
   set host(host: string) {
     this.#host = host;
   }
 
   get baseUrl(): string {
-    // IPv6 literals need brackets in a URL authority.
     const authority =
       this.#host.includes(":") && !this.#host.startsWith("[") ? `[${this.#host}]` : this.#host;
     return `http://${authority}:${this.port}`;
@@ -129,9 +98,7 @@ export class ElgatoClient {
     const url = `${this.baseUrl}${path}`;
     let response: Response;
     try {
-      // Never send an `Origin` header. Firmware 1.0.4.206 answers 403 to any request
-      // carrying one, which is how Elgato fixed CVE-2025-7202 (a browser tab on the
-      // same LAN driving the lights). Node's fetch adds none, so do not add one here.
+      // Never send an `Origin` header: newer firmware answers 403 (docs/elgato-protocol.md §2).
       response = await fetch(url, {
         method,
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -162,8 +129,7 @@ export class ElgatoClient {
       });
     }
 
-    // Status codes are not enough outside /elgato/lights: the Strip answers
-    // `GET /` with an error object and HTTP 200 (docs/elgato-protocol.md §3).
+    // The Strip can answer an error object with HTTP 200 (docs/elgato-protocol.md §3).
     if (hasErrorBody(parsed)) {
       const message = parsed.errors.map((entry) => entry.message).join("; ");
       throw new ElgatoHttpError(
@@ -188,27 +154,16 @@ export class ElgatoClient {
     return this.#request<LightsSettings>("GET", "/elgato/lights/settings");
   }
 
-  /** Key Light Mini only; every other model answers 404 (docs/elgato-protocol.md §3). */
   getBatteryInfo(): Promise<BatteryInfo> {
     return this.#request<BatteryInfo>("GET", "/elgato/battery-info");
   }
 
-  /** The cached probe answer, or `undefined` while no probe has been answered. */
   get hasBattery(): boolean | undefined {
     return this.#hasBattery;
   }
 
-  /**
-   * Does this light have a battery? Asks `/elgato/battery-info` and caches the answer,
-   * rather than switching on `hardwareBoardType` 202 or on `features` (the Mini lists
-   * only `["lights"]`, docs/elgato-protocol.md §3), so a future battery model works too.
-   *
-   * Returns the first reading when there is a battery and `undefined` when the device
-   * said no: a 404, or an `errors` body with HTTP 200 (docs/elgato-protocol.md §3).
-   * A "no" is final and never asked again. Anything else throws and is not cached: no
-   * answer at all, a reply that does not parse, or a 5xx or other error status, which
-   * says the light is struggling, not that it has no battery.
-   */
+  // Probed, never by `dt` or `features` (docs/elgato-protocol.md §3). A 404 or an `errors` 200 is
+  // a final no; a 5xx or no answer throws, since a struggling light may still have one.
   async probeBattery(): Promise<BatteryInfo | undefined> {
     if (this.#hasBattery === false) return undefined;
     try {
@@ -228,10 +183,6 @@ export class ElgatoClient {
     }
   }
 
-  /**
-   * Partial bodies are the intended usage: unnamed fields are preserved and the
-   * response is exactly what a following GET would return, so never GET to confirm.
-   */
   putLights(patch: LightPatch): Promise<LightsResponse> {
     return this.#request<LightsResponse>("PUT", "/elgato/lights", {
       numberOfLights: 1,

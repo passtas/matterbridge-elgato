@@ -127,7 +127,6 @@ describe("Light Strip PUT semantics", () => {
     expect(entered?.scene).toHaveLength(6);
     expect(mock.currentState).toBe(mock.scene);
 
-    // A color write destroys the scene: no scene keys at all in the response.
     const afterColor = (
       await client.putLights({ on: 1, hue: 200, saturation: 100, brightness: 50 })
     ).lights[0];
@@ -146,7 +145,6 @@ describe("Light Strip PUT semantics", () => {
     const { client } = await boot("light-strip");
     await client.putLights({ ...RAINBOW_SCENE, on: 0 });
     const resumed = (await client.putLights({ on: 1 })).lights[0];
-    // Reverts to the previous HSV object as a whole. Only a full scene body keeps it.
     expect(resumed).toEqual({ on: 1, hue: 200, saturation: 100, brightness: 50 });
     expect(resumed).not.toHaveProperty("scene");
   });
