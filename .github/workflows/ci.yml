@@ -11,6 +11,11 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest release with matterbridge/test-utils, and whatever is newest.
+        matterbridge: ["3.10.8", "latest"]
     steps:
       - uses: actions/checkout@v7
 
@@ -21,11 +26,10 @@ jobs:
 
       - run: npm ci --no-fund --no-audit
 
-      # A plugin must never depend on matterbridge; it is linked from the global
-      # install instead. See docs/matterbridge-api-cheatsheet.md §1.
-      - name: Link matterbridge
+      # Never a dependency: linked from a global install (docs/matterbridge-api-cheatsheet.md §1).
+      - name: Link matterbridge ${{ matrix.matterbridge }}
         run: |
-          npm i -g matterbridge --no-fund --no-audit
+          npm i -g matterbridge@${{ matrix.matterbridge }} --no-fund --no-audit
           npm link matterbridge --no-fund --no-audit
 
       - run: npm run typecheck

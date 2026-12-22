@@ -99,11 +99,7 @@ const memoryStorage = () => {
   };
 };
 
-/**
- * Add a second platform with plugin storage of its own. Every platform in this file
- * gets the same storage directory, so without this each one would restore the lights
- * the others remembered (issue #15) and clash with their endpoints.
- */
+/** Platforms here share one storage dir and would restore each other's lights. */
 const addIsolated = async (other: ElgatoPlatform): Promise<ReturnType<typeof memoryStorage>> => {
   addMatterbridge(other);
   await other.ready;
@@ -901,9 +897,12 @@ describe("white and black lists", () => {
     await addIsolated(other);
     await other.onStart("blacklist");
     expect(other.devices.size).toBe(0);
-    expect(other.getSelectDevices().map((d) => d.serial)).toEqual(
-      expect.arrayContaining([KEY_LIGHT_SERIAL, STRIP_SERIAL]),
-    );
+    // Matterbridge 3.11.8 renamed the field `serial` to `serialNumber`; read either.
+    const serials = other.getSelectDevices().map((d) => {
+      const device = d as { serial?: string; serialNumber?: string };
+      return device.serialNumber ?? device.serial;
+    });
+    expect(serials).toEqual(expect.arrayContaining([KEY_LIGHT_SERIAL, STRIP_SERIAL]));
     await other.onShutdown("blacklist");
   });
 
@@ -1732,10 +1731,7 @@ describe("a light that is off when the bridge restarts (issue #15)", () => {
   type Storage = ReturnType<typeof memoryStorage>;
   const opened: ElgatoPlatform[] = [];
 
-  /**
-   * One bridge run on `storage`, as a restart with the same plugin directory would be.
-   * Endpoints go away at shutdown, as they do when the process exits for real.
-   */
+  /** One bridge run on `storage`; a second call is a restart. */
   const run = async (
     storage: Storage | undefined,
     overrides: Partial<PlatformConfig> = {},
@@ -1977,8 +1973,7 @@ describe("a light that is off when the bridge restarts (issue #15)", () => {
     await addIsolated(bridge);
     bridge.context = first.storage as unknown as typeof bridge.context;
     opened.push(bridge);
-    // Hold the probe between its accessory-info and its lights read, as a light that
-    // announces itself just before discovery settles is held by its slow answers.
+    // Hold the probe mid-flight, like a slow light announcing just before discovery settles.
     let release = (): void => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
