@@ -54,8 +54,10 @@ revisits them. Read from its `dist/lib/browser.js`:
 - For a light already seen, only the SRV fields (lines 111-120) and the TXT record
   (121-130) are compared, never the addresses, so no event follows either.
 - `update()` (85-87) only re-sends the PTR query, and `up` is only emitted for a
-  light not seen before (104-110), so asking again changes nothing.
-  `browser.services` (101-103) holds the same first record.
+  light not seen before (104-110), so asking again changes nothing for a light
+  already found. It does find one that missed the startup query, so the plugin
+  re-sends it after 1 minute, then at doubling intervals up to an hour (RFC 6762
+  §5.2). `browser.services` (101-103) holds the same first record.
 
 - An address change on its own raises no event either, and bonjour never expires
   a service (`expire()` exists, nothing calls it). `srv-update` only means the SRV

@@ -19,6 +19,8 @@ import {
   nextRetryDelayMs,
   pollIntervalMs,
   preserveSceneOnOff,
+  REQUERY_INITIAL_MS,
+  REQUERY_MAX_MS,
   RETRY_INITIAL_MS,
   RETRY_TICK_MS,
   SHUTDOWN_FLUSH_TIMEOUT_MS,
@@ -102,6 +104,9 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     save: (serial, scene) => this.#storage.rememberScene(serial, scene),
   };
   #discovery: ElgatoDiscovery | undefined;
+  // A light only announces itself when it joins the network, so one that was up but missed
+  // the startup query would otherwise wait for its next reconnect.
+  #requery: { delayMs: number; dueAt: number } | undefined;
   #probingHosts = new Set<string>();
   #probingSerials = new Set<string>();
   // Rejected by the white/black list, so mDNS announcements never re-probe them.
@@ -188,6 +193,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         this.log.debug(`mDNS: ${service.instanceName} at ${service.host} went down`);
       });
       this.#discovery.start();
+      this.#requery = { delayMs: REQUERY_INITIAL_MS, dueAt: Date.now() + REQUERY_INITIAL_MS };
       await new Promise((resolve) => setTimeout(resolve, DISCOVERY_WINDOW_MS));
       await this.#settleDiscovery();
     } else {
@@ -264,6 +270,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.#unconfirmed.clear();
     this.#discovery?.stop();
     this.#discovery = undefined;
+    this.#requery = undefined;
     // Bounded, so a wedged device cannot hold the bridge's shutdown open.
     let flushTimer: NodeJS.Timeout | undefined;
     await Promise.race([
@@ -376,6 +383,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         ([, entry]) => options.force === true || entry.dueAt <= now,
       );
       const force = options.force === true;
+      this.#requeryIfDue(now);
       await Promise.all([
         ...due.map(([key, entry]) => this.#retry(key, entry)),
         ...this.#lostDevices(now, force).map((serial) => this.#relocate(serial)),
@@ -384,6 +392,13 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     } finally {
       this.#retrying = false;
     }
+  }
+
+  #requeryIfDue(now: number): void {
+    if (!this.#requery || now < this.#requery.dueAt) return;
+    this.#discovery?.refresh();
+    this.#requery.delayMs = Math.min(this.#requery.delayMs * 2, REQUERY_MAX_MS);
+    this.#requery.dueAt = now + this.#requery.delayMs;
   }
 
   // bonjour-service never reports an address change (docs/how-it-works.md, "Addresses from
