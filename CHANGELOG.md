@@ -22,6 +22,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   their first registration after the update.
 - A light whose first state push did not get an answer is now seeded by the first
   poll it does answer, rather than updated attribute by attribute.
+- A light that was on the network but missed the startup mDNS query is found
+  within minutes: the query is sent again after 1 minute, then at doubling
+  intervals up to once an hour. Before, such a light waited until it next joined
+  the Wi-Fi and announced itself.
 
 ## [0.2.0] - 2026-10-03
 

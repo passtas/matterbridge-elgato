@@ -1316,6 +1316,39 @@ describe("with discovery on, lights from the devices list and lights that move",
   });
 });
 
+describe("asking mDNS again for lights that missed the startup query", () => {
+  it("re-sends the query after a minute, then twice as long each time, up to an hour", async () => {
+    const { discovery, browser } = fakeDiscovery();
+    const bridge = new ElgatoPlatform(
+      getMatterbridge(),
+      log as AnsiLogger,
+      makeConfig({ enableMdns: true, devices: [] }),
+    );
+    bridge.createDiscovery = () => discovery;
+    await addIsolated(bridge);
+    const clock = vi.spyOn(Date, "now");
+    let now = Date.now();
+    clock.mockImplementation(() => now);
+    await bridge.onStart("requery");
+    const queriesAfter = async (ms: number): Promise<number> => {
+      now += ms;
+      await bridge.retryPending();
+      return browser.updates;
+    };
+    try {
+      let queries = browser.updates;
+      for (const delay of [1, 2, 4, 8, 16, 32, 60, 60].map((m) => m * 60_000)) {
+        expect(await queriesAfter(delay - 1000)).toBe(queries);
+        expect(await queriesAfter(1000)).toBe(queries + 1);
+        queries += 1;
+      }
+    } finally {
+      clock.mockRestore();
+      await bridge.onShutdown("requery");
+    }
+  });
+});
+
 describe("a devices entry whose light is registered", () => {
   it("does not lend its name to another light that took over the address", async () => {
     const first = extraLight("CW33J1A09017", "Elgato Key Light 4C4C");

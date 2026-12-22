@@ -15,6 +15,10 @@ export const RETRY_TICK_MS = 5000;
 export const nextRetryDelayMs = (previousMs: number): number =>
   Math.min(previousMs * 2, RETRY_MAX_MS);
 
+// Repeated mDNS queries must back off to at least an hour apart (RFC 6762 §5.2).
+export const REQUERY_INITIAL_MS = 60_000;
+export const REQUERY_MAX_MS = 60 * 60_000;
+
 export interface ManualDevice {
   host: string;
   name?: string;
