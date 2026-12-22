@@ -1,21 +1,32 @@
 /**
- * The plugin's slice of matterbridge's per-plugin storage
- * (`~/.matterbridge/matterbridge-elgato`). Two things live there:
- *
- * - the first display name ever seen for a serial, because that name is what pins the
- *   Matter `uniqueId` across restarts (docs/matterbridge-api-cheatsheet.md §3);
- * - the last scene seen on a Light Strip, so an off/on cycle can put it back.
- *
- * Storage errors are logged at debug and otherwise ignored. Losing this costs a
- * remembered name or a scene, never a device.
+ * Per-plugin storage: the first name seen per serial (it pins the Matter uniqueId,
+ * docs/matterbridge-api-cheatsheet.md §3), the last Light Strip scene, and every
+ * registered light (docs/how-it-works.md, "Lights that are off at startup").
+ * Storage errors are logged at debug and ignored.
  */
 
 import type { AnsiLogger } from "matterbridge/logger";
 
-import type { SceneLightState } from "./elgato/types.ts";
+import type {
+  AccessoryInfo,
+  BatteryInfo,
+  LightCapability,
+  SceneLightState,
+} from "./elgato/types.ts";
 
 const NAMES_KEY = "deviceNames";
 const SCENES_KEY = "scenes";
+const LIGHTS_KEY = "lights";
+
+export interface RememberedLight {
+  address: string;
+  port: number;
+  hostname?: string;
+  info: AccessoryInfo;
+  capability: LightCapability;
+  /** Present iff the endpoint has the battery PowerSource; its features must not change. */
+  battery?: BatteryInfo;
+}
 
 /** The part of matterbridge's `NodeStorage` this plugin uses. */
 export interface StorageContext {
@@ -29,16 +40,17 @@ export class PluginStorage {
   readonly #context: () => StorageContext | undefined;
   #names = new Map<string, string>();
   #scenes = new Map<string, SceneLightState>();
+  #lights = new Map<string, RememberedLight>();
 
   constructor(log: AnsiLogger, context: () => StorageContext | undefined) {
     this.#log = log;
     this.#context = context;
   }
 
-  /** Load both maps from disk. Call once, at the start of `onStart`. */
   async load(): Promise<void> {
     this.#names = await this.#read(NAMES_KEY);
     this.#scenes = await this.#read(SCENES_KEY);
+    this.#lights = await this.#read(LIGHTS_KEY);
   }
 
   nameOf(serial: string): string | undefined {
@@ -58,6 +70,18 @@ export class PluginStorage {
   rememberScene(serial: string, scene: SceneLightState): void {
     this.#scenes.set(serial, scene);
     void this.#write(SCENES_KEY, this.#scenes);
+  }
+
+  lights(): Map<string, RememberedLight> {
+    return new Map(this.#lights);
+  }
+
+  async rememberLight(serial: string, light: RememberedLight): Promise<void> {
+    const { "wifi-info": _wifi, ...info } = light.info;
+    const record: RememberedLight = { ...light, info };
+    if (JSON.stringify(this.#lights.get(serial)) === JSON.stringify(record)) return;
+    this.#lights.set(serial, record);
+    await this.#write(LIGHTS_KEY, this.#lights);
   }
 
   async #read<T>(key: string): Promise<Map<string, T>> {

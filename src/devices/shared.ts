@@ -72,6 +72,8 @@ export interface DeviceContext {
   battery?: BatteryInfo;
   /** Read `battery-info` on every Nth successful poll tick (config.ts `batteryPollEvery`). */
   batteryPollEvery?: number;
+  /** Restored from storage: starts unreachable; `battery` only fixes the PowerSource features. */
+  offline?: boolean;
 }
 
 /**
@@ -125,6 +127,10 @@ export abstract class ElgatoDevice {
   #pendingPercent: number | null = null;
   #failures = 0;
   #reachable = true;
+  #seeded = false;
+  #seeding: Promise<void> | undefined;
+  /** Restored and not yet confirmed by serial: its old address may now be another light's. */
+  #unconfirmed = false;
 
   constructor(context: DeviceContext) {
     this.serial = context.serial;
@@ -132,11 +138,29 @@ export abstract class ElgatoDevice {
     this.client = context.client;
     this.log = context.log;
     this.hasBattery = context.battery !== undefined;
-    this.#probedBattery = context.battery;
+    this.#probedBattery = context.offline === true ? undefined : context.battery;
     this.#batteryPollEvery = Math.max(1, Math.floor(context.batteryPollEvery ?? 1));
-    this.queue = new WriteQueue((patch) => this.client.putLights(patch));
+    this.queue = new WriteQueue((patch) => {
+      if (this.#unconfirmed) {
+        return Promise.reject(
+          new Error(`it has not answered since the bridge started, so nothing was sent`),
+        );
+      }
+      return this.client.putLights(patch);
+    });
     this.endpoint = this.createEndpoint(context);
+    if (context.offline === true) this.#startUnreachable();
     this.registerHandlers();
+  }
+
+  // setAttribute refuses an unregistered endpoint and matterbridge's defaults say
+  // reachable: true, so override the defaults (as withPowerSource does).
+  #startUnreachable(): void {
+    this.#reachable = false;
+    this.#unconfirmed = true;
+    const type = this.endpoint.behaviors.supported["bridgedDeviceBasicInformation"];
+    const options = type && this.endpoint.behaviors.optionsFor(type);
+    if (options) Object.assign(options, { reachable: false });
   }
 
   protected abstract createEndpoint(context: DeviceContext): MatterbridgeEndpoint;
@@ -144,11 +168,24 @@ export abstract class ElgatoDevice {
   /** Push one polled or echoed light object into the Matter attributes. */
   protected abstract applyState(light: LightState, options?: ApplyOptions): Promise<void>;
 
-  /** Unconditional one-shot state push, for `onConfigure` once the server node is online. */
+  confirmIdentity(): void {
+    this.#unconfirmed = false;
+  }
+
+  /** One-shot state push once the server node is online; a missed seed is retried by `poll`. */
   async seed(): Promise<void> {
+    if (this.#unconfirmed) return;
+    this.#seeding ??= this.#seed().finally(() => {
+      this.#seeding = undefined;
+    });
+    await this.#seeding;
+  }
+
+  async #seed(): Promise<void> {
     const light = await this.readLight();
     if (!light) return;
     await this.applyState(light, { seed: true });
+    this.#seeded = true;
     await this.#readBattery(true);
   }
 
@@ -160,6 +197,13 @@ export abstract class ElgatoDevice {
    * the firmware serves one request at a time).
    */
   async poll(): Promise<void> {
+    if (this.#unconfirmed) return;
+    if (!this.#seeded && this.#seeding === undefined) {
+      await this.seed();
+      return;
+    }
+    // A tick must read the light itself, or a failure would go uncounted.
+    await this.#seeding;
     const light = await this.readLight();
     if (!light) return;
     await this.applyState(light);

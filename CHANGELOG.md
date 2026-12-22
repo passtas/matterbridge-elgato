@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A light that was off or off the Wi-Fi when the bridge started no longer comes
+  back as a new device, without its room and automations, in Google Home and
+  Apple Home (#15). The plugin now remembers every light it registers, and at
+  startup puts each one that does not answer back on the bridge, reported as
+  unreachable, under the identity the controllers already know. It is polled
+  again, and sent commands again, once it has answered with its own serial, at
+  its last address, at the address its `.local` name resolves to, or through an
+  mDNS announcement, so a light that took over its old address is neither read
+  into it nor switched by it. A Key Light Mini
+  keeps its battery PowerSource. A light the white or black list now rejects is
+  not brought back. Lights registered before this release are remembered from
+  their first registration after the update.
+- A light whose first state push did not get an answer is now seeded by the first
+  poll it does answer, rather than updated attribute by attribute.
+
 ## [0.2.0] - 2026-10-03
 
 ### Added

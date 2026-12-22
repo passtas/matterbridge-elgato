@@ -7,13 +7,14 @@
  */
 
 import type { ElgatoClient } from "./client.ts";
-import type { AccessoryInfo, LightCapability } from "./types.ts";
+import type { AccessoryInfo, BatteryInfo, LightCapability } from "./types.ts";
 
 export interface DeviceRecord {
   serial: string;
   client: ElgatoClient;
   info: AccessoryInfo;
   capability: LightCapability;
+  battery?: BatteryInfo;
 }
 
 export class DeviceRegistry {

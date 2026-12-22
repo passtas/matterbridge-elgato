@@ -38,13 +38,18 @@ import {
 import { ElgatoDiscovery, isMdnsName, normalizeName } from "./elgato/discovery.ts";
 import { DeviceRegistry } from "./elgato/registry.ts";
 import { advertisedModel, UnsupportedDevices, usesTlsTransport } from "./elgato/unsupported.ts";
-import type { AccessoryInfo, BatteryInfo, DiscoveredService } from "./elgato/types.ts";
+import type {
+  AccessoryInfo,
+  BatteryInfo,
+  DiscoveredService,
+  LightCapability,
+} from "./elgato/types.ts";
 import { KeyLightDevice } from "./devices/keyLight.ts";
 import { LightStripDevice } from "./devices/lightStrip.ts";
 import type { SceneStore } from "./devices/scenes.ts";
 import type { DeviceContext, ElgatoDevice } from "./devices/shared.ts";
 import { detectCapability, deviceTypeName } from "./mapping.ts";
-import { PluginStorage } from "./pluginStorage.ts";
+import { PluginStorage, type RememberedLight } from "./pluginStorage.ts";
 
 const REQUIRED_MATTERBRIDGE_VERSION = "3.10.0";
 
@@ -83,6 +88,16 @@ class BatteryProbeUnanswered extends Error {
     super(message);
     this.name = "BatteryProbeUnanswered";
   }
+}
+
+interface LightBuild {
+  serial: string;
+  deviceName: string;
+  info: AccessoryInfo;
+  client: ElgatoClient;
+  capability: LightCapability;
+  battery: BatteryInfo | undefined;
+  offline: boolean;
 }
 
 /** A light whose probe failed for a transport reason, waiting for its next try. */
@@ -128,6 +143,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   readonly #hostnames = new Map<string, string>();
   /** Registered lights that stopped answering, and when to look up their name next. */
   readonly #relocating = new Map<string, { delayMs: number; dueAt: number }>();
+  /** Restored from storage, not yet confirmed by serial; never polled (old address may be reused). */
+  readonly #unconfirmed = new Map<string, { delayMs: number; dueAt: number }>();
   #retrying = false;
   /** Set once `onConfigure` has seeded the first batch; later lights seed themselves. */
   #configured = false;
@@ -211,16 +228,57 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       this.log.debug("mDNS discovery disabled by config");
     }
 
+    const restored = await this.#restoreRemembered();
     const unsupported = this.#unsupported.count;
     this.log.notice(
-      `Discovered ${this.devices.size} Elgato device(s)` +
-        (unsupported > 0 ? ` and ${unsupported} unsupported` : ""),
+      `Discovered ${this.devices.size - restored} Elgato device(s)` +
+        (unsupported > 0 ? ` and ${unsupported} unsupported` : "") +
+        (restored > 0 ? `, and kept ${restored} known one(s) that did not answer` : ""),
     );
+  }
+
+  /** A light missing from the aggregator at startup loses its room in Google Home (#15). */
+  async #restoreRemembered(): Promise<number> {
+    let restored = 0;
+    for (const [serial, light] of this.#storage.lights()) {
+      if (this.#stopped) break;
+      if (this.registry.has(serial) || this.#skippedSerials.has(serial)) continue;
+      const client = new ElgatoClient(light.address, { port: light.port });
+      const host = formatHost(light.address, light.port);
+      const deviceName =
+        this.#storage.nameOf(serial) ||
+        light.info.displayName ||
+        `${light.info.productName} ${serial}`;
+      this.setSelectDevice(serial, deviceName, client.baseUrl, "wifi");
+      if (!this.validateDevice([deviceName, serial])) {
+        this.#skippedSerials.add(serial);
+        continue;
+      }
+      if (light.hostname !== undefined) this.#hostnames.set(serial, light.hostname);
+      // Set before the build, so a probe answering during registerDevice confirms it.
+      this.#unconfirmed.set(serial, { delayMs: RETRY_INITIAL_MS, dueAt: Date.now() });
+      await this.#buildLight({
+        serial,
+        deviceName,
+        info: light.info,
+        client,
+        capability: light.capability,
+        battery: light.battery,
+        offline: true,
+      });
+      restored += 1;
+      this.log.notice(
+        `${deviceName} (${serial}) did not answer, keeping it on the bridge as unreachable ` +
+          `until it does (last seen at ${host})`,
+      );
+    }
+    return restored;
   }
 
   override async onConfigure(): Promise<void> {
     await super.onConfigure();
-    for (const device of this.devices.values()) {
+    for (const [serial, device] of this.devices) {
+      if (this.#unconfirmed.has(serial)) continue;
       await device.seed();
     }
     this.#configured = true;
@@ -238,6 +296,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.clearIntervals();
     this.#pending.clear();
     this.#relocating.clear();
+    this.#unconfirmed.clear();
     this.#discovery?.stop();
     this.#discovery = undefined;
     // Push out any debounced color write and let the queues drain, but never let a
@@ -269,7 +328,8 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
     this.#polling = true;
     try {
-      for (const device of this.devices.values()) {
+      for (const [serial, device] of this.devices) {
+        if (this.#unconfirmed.has(serial)) continue;
         await device.poll();
       }
     } finally {
@@ -376,9 +436,11 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       const due = [...this.#pending].filter(
         ([, entry]) => options.force === true || entry.dueAt <= now,
       );
+      const force = options.force === true;
       await Promise.all([
         ...due.map(([key, entry]) => this.#retry(key, entry)),
-        ...this.#lostDevices(now, options.force === true).map((serial) => this.#relocate(serial)),
+        ...this.#lostDevices(now, force).map((serial) => this.#relocate(serial)),
+        ...this.#dueUnconfirmed(now, force).map((serial) => this.#reclaim(serial)),
       ]);
     } finally {
       this.#retrying = false;
@@ -395,6 +457,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   #lostDevices(now: number, force: boolean): string[] {
     const due: string[] = [];
     for (const [serial, device] of this.devices) {
+      if (this.#unconfirmed.has(serial)) continue;
       const host = this.registry.get(serial)?.client.host;
       if (device.reachable || host === undefined || isIP(host) === 0) {
         this.#relocating.delete(serial);
@@ -448,6 +511,32 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.log.debug(`Device ${serial} is still not answering, and ${hostname} has not moved`);
   }
 
+  #dueUnconfirmed(now: number, force: boolean): string[] {
+    return [...this.#unconfirmed]
+      .filter(([, state]) => force || state.dueAt <= now)
+      .map(([serial]) => serial);
+  }
+
+  // The hostname is never passed to #probe: it would be filed under whichever light answered.
+  async #reclaim(serial: string): Promise<void> {
+    const state = this.#unconfirmed.get(serial);
+    const record = this.registry.get(serial);
+    if (!state || !record) return;
+    const still = (): boolean => !this.#stopped && this.#unconfirmed.get(serial) === state;
+    await this.#probe(formatHost(record.client.host, record.client.port), {});
+    const hostname = this.#hostnames.get(serial);
+    if (still() && hostname !== undefined && this.#discovery) {
+      const address = await this.#discovery.resolve(hostname);
+      if (still() && address !== undefined && address !== record.client.host) {
+        await this.#probe(formatHost(address, record.client.port), {});
+      }
+    }
+    if (!still()) return;
+    state.dueAt = Date.now() + state.delayMs;
+    state.delayMs = nextRetryDelayMs(state.delayMs);
+    this.log.debug(`${record.serial} has not answered since the bridge started`);
+  }
+
   async #retry(key: string, entry: PendingProbe): Promise<void> {
     // Never ours to retry: a list rejection is final, and an MK.2 has its own timer.
     if (this.#skippedHosts.has(entry.host) || this.#unsupported.has(entry.host)) {
@@ -477,6 +566,10 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
           `Added the Elgato device at ${host} after ${entry.retries} ` +
             `${entry.retries === 1 ? "retry" : "retries"}`,
         );
+        return;
+      case "known":
+        this.#pending.delete(key);
+        this.#registeredKeys.add(key);
         return;
       default:
         this.#pending.delete(key);
@@ -620,6 +713,34 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     // matter.js fixes that when the endpoint is built.
     const battery = await this.#probeBattery(client, serial, deviceName);
     if (this.#stopped) return undefined;
+    if (options.hostname !== undefined) this.#hostnames.set(serial, options.hostname);
+    // Restored while this probe was out: confirm that endpoint rather than build a second.
+    if (this.registry.has(serial)) {
+      return this.#refreshKnownDevice(serial, client.host, host, info.displayName);
+    }
+    const device = await this.#buildLight({
+      serial,
+      deviceName,
+      info,
+      client,
+      capability,
+      battery,
+      offline: false,
+    });
+    await this.#storage.rememberName(serial, deviceName);
+    await this.#rememberLight(serial);
+    // A late light missed onConfigure's seeding pass (docs/matterbridge-api-cheatsheet.md §2).
+    if (this.#configured) await device.seed();
+    this.log.notice(
+      `Registered ${deviceTypeName(info.hardwareBoardType)} "${deviceName}" (${serial}) at ${host} as ${
+        capability === "ct" ? "colorTemperatureLight" : "extendedColorLight"
+      }${battery === undefined ? "" : ` with its battery at ${Math.round(battery.level)} %`}`,
+    );
+    return device;
+  }
+
+  async #buildLight(build: LightBuild): Promise<ElgatoDevice> {
+    const { serial, deviceName, info, client, capability, battery, offline } = build;
     const context: DeviceContext = {
       serial,
       deviceName,
@@ -629,6 +750,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
       vendorId: this.matterbridge.aggregatorVendorId,
       debug: this.config.debug === true,
       colorDebounceMs: colorDebounceMs(this.config),
+      offline,
       ...(battery === undefined
         ? {}
         : { battery, batteryPollEvery: batteryPollEvery(this.config) }),
@@ -642,24 +764,33 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
             preserveSceneOnOff: preserveSceneOnOff(this.config),
           });
 
-    this.registry.add({ serial, client, info, capability });
+    this.registry.add({
+      serial,
+      client,
+      info,
+      capability,
+      ...(battery === undefined ? {} : { battery }),
+    });
     this.devices.set(serial, device);
-    if (options.hostname !== undefined) this.#hostnames.set(serial, options.hostname);
-    await this.#storage.rememberName(serial, deviceName);
     await this.registerDevice(device.endpoint);
-    // The name is pinned, but the label a controller shows should still follow a
-    // rename in the Elgato app.
+    // The name is pinned; the label still follows a rename in the Elgato app.
     await device.refreshLabel(info.displayName);
-    // A light that turns up after onConfigure joins the aggregator while the server
-    // node is online, which matterbridge supports (it is `aggregatorNode.add`), but
-    // it missed the seeding pass there (docs/matterbridge-api-cheatsheet.md §2).
-    if (this.#configured) await device.seed();
-    this.log.notice(
-      `Registered ${deviceTypeName(info.hardwareBoardType)} "${deviceName}" (${serial}) at ${host} as ${
-        capability === "ct" ? "colorTemperatureLight" : "extendedColorLight"
-      }${battery === undefined ? "" : ` with its battery at ${Math.round(battery.level)} %`}`,
-    );
     return device;
+  }
+
+  async #rememberLight(serial: string): Promise<void> {
+    const record = this.registry.get(serial);
+    if (!record) return;
+    const hostname = this.#hostnames.get(serial);
+    const light: RememberedLight = {
+      address: record.client.host,
+      port: record.client.port,
+      ...(hostname === undefined ? {} : { hostname }),
+      info: record.info,
+      capability: record.capability,
+      ...(record.battery === undefined ? {} : { battery: record.battery }),
+    };
+    await this.#storage.rememberLight(serial, light);
   }
 
   /**
@@ -713,6 +844,12 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
     const device = this.devices.get(serial);
     await device?.refreshLabel(displayName);
+    if (this.#unconfirmed.delete(serial)) {
+      device?.confirmIdentity();
+      this.log.info(`${device?.deviceName ?? serial} (${serial}) answered at ${host}`);
+      if (this.#configured) await device?.seed();
+    }
+    await this.#rememberLight(serial);
     return device;
   }
 

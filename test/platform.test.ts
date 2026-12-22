@@ -36,6 +36,7 @@ import { isMdnsName } from "../src/elgato/discovery.ts";
 import type { DiscoveredService } from "../src/elgato/types.ts";
 import type { LightStripDevice } from "../src/devices/lightStrip.ts";
 import initializePlugin, { ElgatoPlatform } from "../src/index.ts";
+import type { RememberedLight } from "../src/pluginStorage.ts";
 import { announcement, aRecordPacket, fakeDiscovery } from "./helpers/fakeBonjour.ts";
 
 const KEY_LIGHT_SERIAL = "CW33J1A00001";
@@ -84,6 +85,28 @@ const makeConfig = (overrides: Partial<PlatformConfig> = {}): PlatformConfig =>
     blackList: [],
     ...overrides,
   }) as PlatformConfig;
+
+/** An in-memory stand-in for matterbridge's per-plugin `NodeStorage`. */
+const memoryStorage = () => {
+  const values = new Map<string, unknown>();
+  return {
+    get: async <T>(key: string, defaultValue?: T): Promise<T> =>
+      (values.has(key) ? structuredClone(values.get(key)) : defaultValue) as T,
+    set: async <T>(key: string, value: T): Promise<void> => {
+      values.set(key, structuredClone(value));
+    },
+    close: async (): Promise<void> => {},
+  };
+};
+
+/** Platforms here share one storage dir and would restore each other's lights. */
+const addIsolated = async (other: ElgatoPlatform): Promise<ReturnType<typeof memoryStorage>> => {
+  addMatterbridge(other);
+  await other.ready;
+  const storage = memoryStorage();
+  other.context = storage as unknown as typeof other.context;
+  return storage;
+};
 
 /** Fire a command handler exactly as MatterbridgeXServer would, without a controller. */
 const command = async (
@@ -532,7 +555,7 @@ describe("a battery probe that gets no answer", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
   });
 
   afterAll(async () => {
@@ -595,7 +618,7 @@ describe("a battery probe that never answers", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const warn = vi.spyOn(other.log, "warn");
     try {
       await other.onStart("stubborn battery"); // try 1
@@ -721,7 +744,7 @@ describe("device identity survives a rename", () => {
 describe("discovery hygiene", () => {
   it("does not register a duplicate when the same light announces two host strings", async () => {
     const other = new ElgatoPlatform(getMatterbridge(), log as AnsiLogger, makeConfig());
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("dedupe");
     const registered = other.devices.size;
 
@@ -741,7 +764,7 @@ describe("discovery hygiene", () => {
       log as AnsiLogger,
       makeConfig({ blackList: [KEY_LIGHT_SERIAL, STRIP_SERIAL, MINI_SERIAL] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("skip");
     const afterFirstPass = keyLightMock.requests.length;
 
@@ -773,7 +796,7 @@ describe("discovery hygiene", () => {
 describe("color mode", () => {
   it("sets colorMode once, not on every poll tick", async () => {
     const other = new ElgatoPlatform(getMatterbridge(), log as AnsiLogger, makeConfig());
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("color mode");
     const device = other.devices.get(STRIP_SERIAL) as LightStripDevice;
     const configure = vi.spyOn(device.endpoint, "configureColorControlMode");
@@ -802,7 +825,7 @@ describe("Key Light Air MK.2", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const info = vi.spyOn(other.log, "info");
     try {
       await other.onStart("mk2 txt");
@@ -832,7 +855,7 @@ describe("Key Light Air MK.2", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("mk2 http");
 
     expect(await other.addDeviceByHost(mk2Mock.host)).toBeUndefined();
@@ -850,7 +873,7 @@ describe("Key Light Air MK.2", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host: `127.0.0.1:${keyLightMock.port}` }, { host: mk2Mock.host }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const notice = vi.spyOn(other.log, "notice");
     try {
       await other.onStart("summary");
@@ -871,12 +894,15 @@ describe("white and black lists", () => {
       log as AnsiLogger,
       makeConfig({ blackList: [KEY_LIGHT_SERIAL, STRIP_SERIAL, MINI_SERIAL] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("blacklist");
     expect(other.devices.size).toBe(0);
-    expect(other.getSelectDevices().map((d) => d.serial)).toEqual(
-      expect.arrayContaining([KEY_LIGHT_SERIAL, STRIP_SERIAL]),
-    );
+    // Matterbridge 3.11.8 renamed the field `serial` to `serialNumber`; read either.
+    const serials = other.getSelectDevices().map((d) => {
+      const device = d as { serial?: string; serialNumber?: string };
+      return device.serialNumber ?? device.serial;
+    });
+    expect(serials).toEqual(expect.arrayContaining([KEY_LIGHT_SERIAL, STRIP_SERIAL]));
     await other.onShutdown("blacklist");
   });
 
@@ -886,7 +912,7 @@ describe("white and black lists", () => {
       log as AnsiLogger,
       makeConfig({ whiteList: ["nothing-matches-this"] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("whitelist");
     expect(other.devices.size).toBe(0);
     await other.onShutdown("whitelist");
@@ -935,7 +961,7 @@ describe("lights found after startup", () => {
       makeConfig({ devices: [], enableMdns: true }),
     );
     other.createDiscovery = () => discovery;
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("late");
     await other.onConfigure();
   });
@@ -1052,7 +1078,7 @@ describe("a .local host in the manual list", () => {
       makeConfig({ enableMdns: false, devices: [{ host, name: "Desk Lamp" }] }),
     );
     other.createDiscovery = () => discovery;
-    addMatterbridge(other);
+    await addIsolated(other);
     const local = failLocalNames();
     try {
       // Nothing answers the A query yet, so the light is queued under its configured host.
@@ -1104,7 +1130,7 @@ describe("with discovery on, lights from the devices list and lights that move",
       }),
     );
     other.createDiscovery = () => discovery;
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("devices list");
     await other.onConfigure();
   });
@@ -1195,10 +1221,52 @@ describe("with discovery on, lights from the devices list and lights that move",
     await up;
     await mock.stop();
     const device = other.devices.get(serial);
-    for (let i = 0; i < 3; i += 1) await other.pollAll();
-    expect(device?.reachable).toBe(false);
+    // Polled until it is: a timer tick still running makes pollAll skip.
+    await vi.waitFor(async () => {
+      await other.pollAll();
+      expect(device?.reachable).toBe(false);
+    });
     return { mock, name, device };
   };
+
+  it("counts every poll tick of a light whose first seed is still out", async () => {
+    const serial = "CW33J1A09019";
+    const mock = extraLight(serial, "Elgato Key Light 5E5E");
+    await mock.start();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const getLights = ElgatoClient.prototype.getLights;
+    const lights = vi
+      .spyOn(ElgatoClient.prototype, "getLights")
+      .mockImplementation(async function (this: ElgatoClient) {
+        if (this.port !== mock.port || !other.devices.has(serial)) return getLights.call(this);
+        // The seed: it answers, then the light drops off the network.
+        await gate;
+        const answer = await getLights.call(this);
+        lights.mockRestore();
+        await mock.stop();
+        return answer;
+      });
+    try {
+      const adding = other.addDeviceByHost(`127.0.0.1:${mock.port}`);
+      await vi.waitFor(() => {
+        expect(other.devices.has(serial)).toBe(true);
+      });
+      const device = other.devices.get(serial);
+      const tick = device?.poll();
+      release();
+      await tick;
+      await adding;
+      await device?.poll();
+      await device?.poll();
+      expect(device?.reachable).toBe(false);
+    } finally {
+      lights.mockRestore();
+      await mock.stop();
+    }
+  });
 
   /** A light answering on 127.0.0.2 (Linux only), standing in for a new DHCP lease. */
   const onNewLease = async (
@@ -1287,7 +1355,7 @@ describe("a devices entry whose light is registered", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host, name: "Door Light" }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     let second: MockElgatoDevice | undefined;
     try {
       await other.onStart("lease swap");
@@ -1338,7 +1406,7 @@ describe("retrying lights that did not answer", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     await other.onStart("flaky");
     await other.onConfigure();
     const error = vi.spyOn(other.log, "error");
@@ -1402,7 +1470,7 @@ describe("retrying lights that did not answer", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host, name: "Desk Light" }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     try {
       await other.onStart("desk");
       expect(other.devices.size).toBe(0);
@@ -1434,7 +1502,7 @@ describe("retrying lights that did not answer", () => {
         blackList: [KEY_LIGHT_SERIAL],
       }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const parked = await switchedOff("CW33J1A09005", "Parked Key Light 1A1A");
     try {
       await other.onStart("never retry");
@@ -1478,7 +1546,7 @@ describe("retrying lights that did not answer", () => {
         blackList: ["CW33J1A09006"],
       }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     try {
       // Both start out queued as merely unreachable.
       mk2Mock.connections = 0;
@@ -1507,7 +1575,7 @@ describe("retrying lights that did not answer", () => {
       log as AnsiLogger,
       makeConfig({ devices: [{ host: `127.0.0.1:${gone.port}` }] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const clear = vi.spyOn(globalThis, "clearInterval");
     try {
       await other.onStart("retry shutdown");
@@ -1540,7 +1608,7 @@ describe("retrying lights that did not answer", () => {
         devices: [{ host: `127.0.0.1:${keyLightMock.port}` }, { host: `127.0.0.1:${stuck.port}` }],
       }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     try {
       await other.onStart("stuck");
       await other.onConfigure();
@@ -1577,7 +1645,7 @@ describe("retrying lights that did not answer", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const register = vi.spyOn(other, "registerDevice");
     const byName: DiscoveredService = {
       instanceName: "Elgato Key Light Mini 5E5E",
@@ -1620,7 +1688,7 @@ describe("probes that finish late", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -1663,7 +1731,7 @@ describe("probes that finish late", () => {
       log as AnsiLogger,
       makeConfig({ devices: [] }),
     );
-    addMatterbridge(other);
+    await addIsolated(other);
     const error = vi.spyOn(other.log, "error");
     const announced: DiscoveredService = {
       instanceName: "Elgato Key Light Mini 7B7B",
@@ -1698,5 +1766,291 @@ describe("shutdown", () => {
     // `unregisterOnShutdown` is false, so the endpoints stay on the aggregator; the
     // platform's own registry is cleared by MatterbridgePlatform.destroy().
     expect(platform.devices.size).toBe(3);
+  });
+});
+
+describe("a light that is off when the bridge restarts (issue #15)", () => {
+  type Storage = ReturnType<typeof memoryStorage>;
+  const opened: ElgatoPlatform[] = [];
+
+  /** One bridge run on `storage`; a second call is a restart. */
+  const run = async (
+    storage: Storage | undefined,
+    overrides: Partial<PlatformConfig> = {},
+    setup: (bridge: ElgatoPlatform) => void = () => undefined,
+  ): Promise<{ bridge: ElgatoPlatform; storage: Storage }> => {
+    const bridge = new ElgatoPlatform(
+      getMatterbridge(),
+      log as AnsiLogger,
+      makeConfig({ devices: [], unregisterOnShutdown: true, ...overrides }),
+    );
+    let own = await addIsolated(bridge);
+    if (storage) {
+      own = storage;
+      bridge.context = storage as unknown as typeof bridge.context;
+    }
+    opened.push(bridge);
+    setup(bridge);
+    await bridge.onStart("restart");
+    await bridge.onConfigure();
+    return { bridge, storage: own };
+  };
+
+  const stop = async (bridge: ElgatoPlatform): Promise<void> => {
+    opened.splice(opened.indexOf(bridge), 1);
+    await bridge.onShutdown("restart");
+  };
+
+  afterAll(async () => {
+    for (const bridge of opened) await bridge.onShutdown("restart");
+  });
+
+  const reachable = (device: { endpoint: MatterbridgeEndpoint } | undefined): unknown =>
+    device?.endpoint.getAttribute(BridgedDeviceBasicInformation.id, "reachable");
+
+  it("keeps it on the bridge, unreachable, under the same identity", async () => {
+    const serial = "CW33J1A09101";
+    const desk = extraLight(serial, "Desk Key Light 1A1A");
+    await desk.start();
+    const devices = [{ host: `127.0.0.1:${desk.port}`, name: "Desk Light" }];
+    try {
+      const first = await run(undefined, { devices });
+      const uniqueId = first.bridge.devices.get(serial)?.endpoint.uniqueId;
+      expect(uniqueId).toBeDefined();
+      await stop(first.bridge);
+
+      await desk.stop();
+      const notice = vi.spyOn(log, "notice");
+      const { bridge } = await run(first.storage, { devices });
+      const device = bridge.devices.get(serial);
+      expect(device?.deviceName).toBe("Desk Light");
+      expect(device?.endpoint.uniqueId).toBe(uniqueId);
+      expect(aggregator.parts.has(device?.endpoint as MatterbridgeEndpoint)).toBe(true);
+      expect(device?.reachable).toBe(false);
+      expect(reachable(device)).toBe(false);
+      expect(lines(notice)).toContain(
+        "Discovered 0 Elgato device(s), and kept 1 known one(s) that did not answer",
+      );
+      notice.mockRestore();
+
+      // It comes back where it was, in a state of its own.
+      await desk.start();
+      desk.light = { on: 0, brightness: 60, temperature: 250 };
+      await bridge.retryPending({ force: true });
+      expect(device?.reachable).toBe(true);
+      expect(reachable(device)).toBe(true);
+      expect(device?.endpoint.getAttribute(OnOff.id, "onOff")).toBe(false);
+      expect(device?.endpoint.getAttribute(ColorControl.id, "colorTemperatureMireds")).toBe(250);
+      expect(bridge.devices.size).toBe(1);
+      expect(bridge.pendingRetries.size).toBe(0);
+      await stop(bridge);
+    } finally {
+      await desk.stop();
+    }
+  });
+
+  it("finds a light mDNS found, at its last address, with nothing announcing it", async () => {
+    const serial = "CW33J1A09102";
+    const shelf = extraLight(serial, "Shelf Key Light 2B2B");
+    await shelf.start();
+    try {
+      const first = await run(undefined, { devices: [{ host: `127.0.0.1:${shelf.port}` }] });
+      await stop(first.bridge);
+
+      await shelf.stop();
+      // Neither a `devices` entry nor an announcement: only the remembered record.
+      const { bridge } = await run(first.storage);
+      const device = bridge.devices.get(serial);
+      expect(device?.deviceName).toBe("Shelf Key Light 2B2B");
+      expect(reachable(device)).toBe(false);
+
+      // The poll loop leaves it alone until it has answered with its serial.
+      const poll = vi.spyOn(device as NonNullable<typeof device>, "poll");
+      await bridge.pollAll();
+      expect(poll).not.toHaveBeenCalled();
+
+      await bridge.retryPending({ force: true });
+      expect(reachable(device)).toBe(false);
+      await shelf.start();
+      await bridge.retryPending({ force: true });
+      expect(reachable(device)).toBe(true);
+      await bridge.pollAll();
+      expect(poll).toHaveBeenCalledOnce();
+      poll.mockRestore();
+      await stop(bridge);
+    } finally {
+      await shelf.stop();
+    }
+  });
+
+  it("never reads another light that took over its address into it", async () => {
+    const serial = "CW33J1A09103";
+    const desk = extraLight(serial, "Desk Key Light 3C3C");
+    const port = await desk.start();
+    const intruder = new MockElgatoDevice({ model: "key-light-air", port });
+    intruder.info.serialNumber = "CW33J1A09104";
+    intruder.info.displayName = "Hall Key Light 4D4D";
+    intruder.light = { on: 1, brightness: 100, temperature: 143 };
+    try {
+      const first = await run(undefined, { devices: [{ host: `127.0.0.1:${port}` }] });
+      await stop(first.bridge);
+      await desk.stop();
+      await intruder.start();
+
+      const { bridge } = await run(first.storage);
+      const device = bridge.devices.get(serial) as NonNullable<
+        ReturnType<typeof bridge.devices.get>
+      >;
+      await bridge.pollAll();
+      // A controller's off for it must not switch off the light now at its address.
+      await command(device.endpoint, "off");
+      expect(intruder.requests.some((request) => request.path === "/elgato/lights")).toBe(false);
+      expect(intruder.light.on).toBe(1);
+      expect(reachable(device)).toBe(false);
+
+      // The probe at the old address finds the other light, and adds it as itself.
+      await bridge.retryPending({ force: true });
+      expect(bridge.devices.get("CW33J1A09104")?.deviceName).toBe("Hall Key Light 4D4D");
+      await bridge.pollAll();
+      expect(reachable(device)).toBe(false);
+      expect(device?.endpoint.getAttribute(ColorControl.id, "colorTemperatureMireds")).not.toBe(
+        143,
+      );
+      expect(bridge.registry.get(serial)?.client.port).toBe(port);
+      await stop(bridge);
+    } finally {
+      await intruder.stop();
+    }
+  });
+
+  it("keeps the battery PowerSource of a Key Light Mini, and reads a fresh charge", async () => {
+    const serial = "CW43K1A09105";
+    const bag = new MockElgatoDevice({ model: "key-light-mini" });
+    bag.info.serialNumber = serial;
+    await bag.start();
+    try {
+      const first = await run(undefined, { devices: [{ host: `127.0.0.1:${bag.port}` }] });
+      await stop(first.bridge);
+
+      await bag.stop();
+      const { bridge } = await run(first.storage);
+      const endpoint = bridge.devices.get(serial)?.endpoint;
+      expect(endpoint?.getAttribute(PowerSource.id, "featureMap")).toMatchObject({
+        wired: false,
+        battery: true,
+        rechargeable: true,
+      });
+
+      await bag.start();
+      if (bag.battery) bag.battery.level = 41.2;
+      await bridge.retryPending({ force: true });
+      expect(endpoint?.getAttribute(PowerSource.id, "batPercentRemaining")).toBe(82);
+      await stop(bridge);
+    } finally {
+      await bag.stop();
+    }
+  });
+
+  it("does not bring back a light the black list now rejects", async () => {
+    const serial = "CW33J1A09106";
+    const lamp = extraLight(serial, "Lamp Key Light 5E5E");
+    await lamp.start();
+    try {
+      const first = await run(undefined, { devices: [{ host: `127.0.0.1:${lamp.port}` }] });
+      await stop(first.bridge);
+
+      await lamp.stop();
+      const { bridge } = await run(first.storage, { blackList: [serial] });
+      expect(bridge.devices.has(serial)).toBe(false);
+      await stop(bridge);
+    } finally {
+      await lamp.stop();
+    }
+  });
+
+  it("does not file its .local name under another light at its old address", async () => {
+    const serial = "CW33J1A09107";
+    const desk = extraLight(serial, "Desk Key Light 6F6F");
+    const port = await desk.start();
+    const intruder = new MockElgatoDevice({ model: "key-light-air", port });
+    intruder.info.serialNumber = "CW33J1A09108";
+    try {
+      const first = await run(undefined, { devices: [{ host: `127.0.0.1:${port}` }] });
+      await stop(first.bridge);
+      await desk.stop();
+      // As mDNS would have left it: a `.local` name, which nothing resolves now.
+      const hostname = "elgato-key-light-6f6f.local";
+      const lights = await first.storage.get<Record<string, RememberedLight>>("lights", {});
+      lights[serial] = { ...(lights[serial] as RememberedLight), hostname };
+      await first.storage.set("lights", lights);
+      await intruder.start();
+
+      const { discovery } = fakeDiscovery({ resolveTimeoutMs: 50 });
+      const { bridge } = await run(first.storage, { enableMdns: true }, (bridge) => {
+        bridge.createDiscovery = () => discovery;
+      });
+      await bridge.retryPending({ force: true });
+      expect(bridge.devices.has("CW33J1A09108")).toBe(true);
+      const stored = await first.storage.get<Record<string, RememberedLight>>("lights", {});
+      expect(stored["CW33J1A09108"]?.hostname).toBeUndefined();
+      expect(stored[serial]?.hostname).toBe(hostname);
+      await stop(bridge);
+    } finally {
+      await intruder.stop();
+    }
+  });
+
+  it("builds it once when a probe of it is still out as it is restored", async () => {
+    const serial = "CW33J1A09109";
+    const desk = extraLight(serial, "Desk Key Light 7A7A");
+    const port = await desk.start();
+    const first = await run(undefined, { devices: [{ host: `127.0.0.1:${port}` }] });
+    await stop(first.bridge);
+
+    const bridge = new ElgatoPlatform(
+      getMatterbridge(),
+      log as AnsiLogger,
+      makeConfig({ devices: [], unregisterOnShutdown: true }),
+    );
+    await addIsolated(bridge);
+    bridge.context = first.storage as unknown as typeof bridge.context;
+    opened.push(bridge);
+    // Hold the probe mid-flight, like a slow light announcing just before discovery settles.
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const getLights = ElgatoClient.prototype.getLights;
+    const held = vi
+      .spyOn(ElgatoClient.prototype, "getLights")
+      .mockImplementation(async function (this: ElgatoClient) {
+        await gate;
+        return getLights.call(this);
+      });
+    const register = vi.spyOn(bridge, "registerDevice");
+    try {
+      const probe = bridge.addDeviceByHost(`127.0.0.1:${port}`);
+      await vi.waitFor(() => {
+        expect(desk.requests.some((request) => request.path === "/elgato/accessory-info")).toBe(
+          true,
+        );
+      });
+      await bridge.onStart("race");
+      expect(register).toHaveBeenCalledOnce();
+      release();
+      await probe;
+      held.mockRestore();
+      await bridge.onConfigure();
+
+      expect(register).toHaveBeenCalledOnce();
+      const device = bridge.devices.get(serial);
+      expect(aggregator.parts.has(device?.endpoint as MatterbridgeEndpoint)).toBe(true);
+      expect(reachable(device)).toBe(true);
+      await stop(bridge);
+    } finally {
+      held.mockRestore();
+      register.mockRestore();
+      await desk.stop();
+    }
   });
 });

@@ -109,5 +109,6 @@ That always wins, and it is what gets pinned, so removing it later keeps the
 pinned name rather than reverting to the Elgato one. To start over, delete the
 plugin's storage directory inside the Matterbridge storage directory
 (`.matterbridge`) and restart Matterbridge. It is one record for every light, so
-this also drops the remembered Light Strip scene, and the controllers treat the
-lights as new devices.
+this also drops the remembered Light Strip scene and the list of known lights
+that keeps one that is off on the bridge across a restart, and the controllers
+treat the lights as new devices.
