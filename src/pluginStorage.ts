@@ -1,17 +1,8 @@
 /**
- * The plugin's slice of matterbridge's per-plugin storage
- * (`~/.matterbridge/matterbridge-elgato`). Three things live there:
- *
- * - the first display name ever seen for a serial, because that name is what pins the
- *   Matter `uniqueId` across restarts (docs/matterbridge-api-cheatsheet.md §3);
- * - the last scene seen on a Light Strip, so an off/on cycle can put it back;
- * - every light ever registered, with what it takes to build its endpoint without
- *   asking the light, so one that is off when the bridge starts is still on the
- *   bridge (docs/how-it-works.md, "Lights that are off at startup").
- *
- * Storage errors are logged at debug and otherwise ignored. Losing this costs a
- * remembered name, a scene or a light's place while it is off, never a device that
- * answers.
+ * Per-plugin storage: the first name seen per serial (it pins the Matter uniqueId,
+ * docs/matterbridge-api-cheatsheet.md §3), the last Light Strip scene, and every
+ * registered light (docs/how-it-works.md, "Lights that are off at startup").
+ * Storage errors are logged at debug and ignored.
  */
 
 import type { AnsiLogger } from "matterbridge/logger";
@@ -27,20 +18,13 @@ const NAMES_KEY = "deviceNames";
 const SCENES_KEY = "scenes";
 const LIGHTS_KEY = "lights";
 
-/** A registered light, as much of it as building its endpoint needs. */
 export interface RememberedLight {
-  /** Last address it answered at, without the port. */
   address: string;
   port: number;
-  /** Its `.local` name, for looking it up again if the address changed meanwhile. */
   hostname?: string;
-  /** `accessory-info` at registration, without `wifi-info`. */
   info: AccessoryInfo;
   capability: LightCapability;
-  /**
-   * The battery reading the light was registered with. Its presence is what decides
-   * the PowerSource feature set, which must match the endpoint controllers know.
-   */
+  /** Present iff the endpoint has the battery PowerSource; its features must not change. */
   battery?: BatteryInfo;
 }
 
@@ -63,7 +47,6 @@ export class PluginStorage {
     this.#context = context;
   }
 
-  /** Load every map from disk. Call once, at the start of `onStart`. */
   async load(): Promise<void> {
     this.#names = await this.#read(NAMES_KEY);
     this.#scenes = await this.#read(SCENES_KEY);
@@ -89,12 +72,10 @@ export class PluginStorage {
     void this.#write(SCENES_KEY, this.#scenes);
   }
 
-  /** Every remembered light, by serial, as a copy. */
   lights(): Map<string, RememberedLight> {
     return new Map(this.#lights);
   }
 
-  /** Save a light's record. A record that did not change costs no write. */
   async rememberLight(serial: string, light: RememberedLight): Promise<void> {
     const { "wifi-info": _wifi, ...info } = light.info;
     const record: RememberedLight = { ...light, info };

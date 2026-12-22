@@ -14,7 +14,6 @@ export interface DeviceRecord {
   client: ElgatoClient;
   info: AccessoryInfo;
   capability: LightCapability;
-  /** The reading the endpoint was built with; present only on a light with a battery. */
   battery?: BatteryInfo;
 }
 

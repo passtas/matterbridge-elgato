@@ -90,7 +90,6 @@ class BatteryProbeUnanswered extends Error {
   }
 }
 
-/** What building one light's endpoint takes, from a probe or from plugin storage. */
 interface LightBuild {
   serial: string;
   deviceName: string;
@@ -144,11 +143,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   readonly #hostnames = new Map<string, string>();
   /** Registered lights that stopped answering, and when to look up their name next. */
   readonly #relocating = new Map<string, { delayMs: number; dueAt: number }>();
-  /**
-   * Lights restored from plugin storage that have not answered with their serial yet,
-   * and when to ask again. The poll loop leaves them alone: their last address may be
-   * another light's lease by now, and its state must not land on this endpoint.
-   */
+  /** Restored from storage, not yet confirmed by serial; never polled (old address may be reused). */
   readonly #unconfirmed = new Map<string, { delayMs: number; dueAt: number }>();
   #retrying = false;
   /** Set once `onConfigure` has seeded the first batch; later lights seed themselves. */
@@ -242,13 +237,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     );
   }
 
-  /**
-   * Put every light plugin storage remembers, and nothing answered for, back on the
-   * bridge as unreachable. Without this a light that is off when the bridge starts
-   * is missing from the aggregator, controllers drop it with its room and its
-   * automations, and it comes back as a new device when it answers (issue #15).
-   * Returns how many it restored.
-   */
+  /** A light missing from the aggregator at startup loses its room in Google Home (#15). */
   async #restoreRemembered(): Promise<number> {
     let restored = 0;
     for (const [serial, light] of this.#storage.lights()) {
@@ -266,8 +255,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         continue;
       }
       if (light.hostname !== undefined) this.#hostnames.set(serial, light.hostname);
-      // Before the build: a probe that gets its serial back while `registerDevice` is
-      // out must find it here to confirm it.
+      // Set before the build, so a probe answering during registerDevice confirms it.
       this.#unconfirmed.set(serial, { delayMs: RETRY_INITIAL_MS, dueAt: Date.now() });
       await this.#buildLight({
         serial,
@@ -290,8 +278,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   override async onConfigure(): Promise<void> {
     await super.onConfigure();
     for (const [serial, device] of this.devices) {
-      // A restored light that has not answered yet would only cost an HTTP timeout
-      // here. It is seeded when it does answer.
       if (this.#unconfirmed.has(serial)) continue;
       await device.seed();
     }
@@ -471,7 +457,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
   #lostDevices(now: number, force: boolean): string[] {
     const due: string[] = [];
     for (const [serial, device] of this.devices) {
-      // Restored and not heard from yet: `#reclaim` looks for those.
       if (this.#unconfirmed.has(serial)) continue;
       const host = this.registry.get(serial)?.client.host;
       if (device.reachable || host === undefined || isIP(host) === 0) {
@@ -526,28 +511,19 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     this.log.debug(`Device ${serial} is still not answering, and ${hostname} has not moved`);
   }
 
-  /** Restored lights due another look. */
   #dueUnconfirmed(now: number, force: boolean): string[] {
     return [...this.#unconfirmed]
       .filter(([, state]) => force || state.dueAt <= now)
       .map(([serial]) => serial);
   }
 
-  /**
-   * Probe a restored light at its last address, and at whatever its `.local` name
-   * resolves to. Any probe that gets its serial back confirms it (`#refreshKnownDevice`),
-   * whichever path it came by: this one, an mDNS announcement or a `devices` retry.
-   * Another light answering at the old address is registered as itself. The name is
-   * not handed to `#probe`, which would file it under whichever light answered.
-   */
+  // The hostname is never passed to #probe: it would be filed under whichever light answered.
   async #reclaim(serial: string): Promise<void> {
     const state = this.#unconfirmed.get(serial);
     const record = this.registry.get(serial);
     if (!state || !record) return;
     const still = (): boolean => !this.#stopped && this.#unconfirmed.get(serial) === state;
     await this.#probe(formatHost(record.client.host, record.client.port), {});
-    // Asked whatever the first probe came to: another light on the old lease, one the
-    // lists reject or an MK.2 there all leave this light to be found by its name.
     const hostname = this.#hostnames.get(serial);
     if (still() && hostname !== undefined && this.#discovery) {
       const address = await this.#discovery.resolve(hostname);
@@ -592,8 +568,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
         );
         return;
       case "known":
-        // A restored light, or one an announcement registered meanwhile. Either way
-        // this entry has its light, and must not lend its name to another one.
         this.#pending.delete(key);
         this.#registeredKeys.add(key);
         return;
@@ -740,9 +714,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     const battery = await this.#probeBattery(client, serial, deviceName);
     if (this.#stopped) return undefined;
     if (options.hostname !== undefined) this.#hostnames.set(serial, options.hostname);
-    // Restored from storage while this probe was out (`#restoreRemembered` runs once
-    // discovery settles, and an announcement can land just before it). The endpoint
-    // controllers know is that one, so confirm it rather than build a second.
+    // Restored while this probe was out: confirm that endpoint rather than build a second.
     if (this.registry.has(serial)) {
       return this.#refreshKnownDevice(serial, client.host, host, info.displayName);
     }
@@ -757,9 +729,7 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     });
     await this.#storage.rememberName(serial, deviceName);
     await this.#rememberLight(serial);
-    // A light that turns up after onConfigure joins the aggregator while the server
-    // node is online, which matterbridge supports (it is `aggregatorNode.add`), but
-    // it missed the seeding pass there (docs/matterbridge-api-cheatsheet.md §2).
+    // A late light missed onConfigure's seeding pass (docs/matterbridge-api-cheatsheet.md §2).
     if (this.#configured) await device.seed();
     this.log.notice(
       `Registered ${deviceTypeName(info.hardwareBoardType)} "${deviceName}" (${serial}) at ${host} as ${
@@ -769,7 +739,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     return device;
   }
 
-  /** Build a light's endpoint, add it to the registry and hand it to matterbridge. */
   async #buildLight(build: LightBuild): Promise<ElgatoDevice> {
     const { serial, deviceName, info, client, capability, battery, offline } = build;
     const context: DeviceContext = {
@@ -804,13 +773,11 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     });
     this.devices.set(serial, device);
     await this.registerDevice(device.endpoint);
-    // The name is pinned, but the label a controller shows should still follow a
-    // rename in the Elgato app.
+    // The name is pinned; the label still follows a rename in the Elgato app.
     await device.refreshLabel(info.displayName);
     return device;
   }
 
-  /** Save what restoring this light after a restart takes (`#restoreRemembered`). */
   async #rememberLight(serial: string): Promise<void> {
     const record = this.registry.get(serial);
     if (!record) return;
@@ -877,7 +844,6 @@ export class ElgatoPlatform extends MatterbridgeDynamicPlatform {
     }
     const device = this.devices.get(serial);
     await device?.refreshLabel(displayName);
-    // It answered with its serial, so a restored light is itself again.
     if (this.#unconfirmed.delete(serial)) {
       device?.confirmIdentity();
       this.log.info(`${device?.deviceName ?? serial} (${serial}) answered at ${host}`);
